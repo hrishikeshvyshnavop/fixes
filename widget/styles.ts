@@ -69,8 +69,8 @@ svg { display: block; flex-shrink: 0; }
 /* ---------- toolbar ---------- */
 .toolbar { position: fixed; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 999px;
   background: var(--card); border: 1px solid var(--border); box-shadow: var(--shadow-lg);
-  user-select: none; -webkit-user-select: none; touch-action: none; cursor: grab; }
-.toolbar.dragging, .toolbar.dragging * { cursor: grabbing !important; }
+  user-select: none; -webkit-user-select: none; touch-action: none; cursor: default; }
+.toolbar.dragging, .toolbar.dragging * { cursor: default !important; }
 .tb { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; min-width: 34px;
   padding: 0 9px; border: 0; border-radius: 999px; background: transparent; color: var(--muted-foreground); cursor: pointer; font-size: 13px; font-weight: 500; }
 .tb:hover { background: var(--accent); color: var(--foreground); }
@@ -385,8 +385,9 @@ textarea::placeholder { color: var(--muted-foreground); }
 .icon-btn.resolve.done svg path { stroke: #fff; }
 
 /* movable pins */
-.pin.movable { cursor: grab; touch-action: none; }
-.pin.dragging { cursor: grabbing; transform: scale(1.15); transform-origin: bottom left; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.35); transition: none; }
+.pin, .pin.movable { cursor: default; }
+.pin.movable { touch-action: none; }
+.pin.dragging { transform: scale(1.15); transform-origin: bottom left; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.35); transition: none; }
 
 /* open animations: panels grow out of the pill */
 @keyframes fx-grow-left { from { opacity: 0; transform: translateX(14px) scale(.92); clip-path: inset(30% 0 30% 70% round 999px); }
@@ -405,4 +406,58 @@ textarea::placeholder { color: var(--muted-foreground); }
 .inbox .mark-all { margin-left: auto; }
 .inbox .mark-all.hidden { visibility: hidden; pointer-events: none; }
 .inbox .seg button, .inbox .chip { transition: background-color .12s, color .12s; }
+
+/* draggable comment boxes */
+.card.composer textarea, .card.composer button { cursor: auto; }
+.card.composer button { cursor: pointer; }
+.card.dragging { opacity: .92; box-shadow: 0 24px 60px rgba(0,0,0,.45); transition: none; user-select: none; }
+
+/* draggable panels keep the normal cursor */
+.cmd.dragging, .peek.dragging, .inbox.dragging, .inspector.dragging { opacity: .95; transition: none; user-select: none; box-shadow: 0 28px 70px rgba(0,0,0,.5); }
+
+/* copy confirmation on the button itself */
+button.copied { position: relative; color: #22c55e !important; }
+button.btn.copied { border-color: rgba(34,197,94,.5) !important; }
+.copied-tip { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 3px 8px; border-radius: 6px;
+  background: #22c55e; color: #052e16; font-size: 11px; font-weight: 600; white-space: nowrap; pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0,0,0,.25); animation: fx-tip .16s ease-out both; }
+@keyframes fx-tip { from { opacity: 0; transform: translate(-50%, 4px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.card-head .copied-tip { bottom: auto; top: calc(100% + 6px); z-index: 3; }
+
+/* ---------- the pill expands into the open panel ---------- */
+.toolbar.dock.expanded { background: transparent; border-color: transparent; box-shadow: none; }
+.toolbar.dock .tb { position: relative; z-index: 2; }
+.toolbar.dock.expanded > .cmd, .toolbar.dock.expanded > .inbox, .toolbar.dock.expanded > .inspector {
+  position: absolute; left: auto; right: -1px; bottom: auto; z-index: 1; box-sizing: border-box; padding-right: 50px;
+  background: #0a0a0a; border: 1px solid rgba(255,255,255,.14); border-radius: 22px; box-shadow: 0 24px 64px rgba(0,0,0,.45); }
+.toolbar.dock.expanded.left > .cmd, .toolbar.dock.expanded.left > .inbox, .toolbar.dock.expanded.left > .inspector {
+  right: auto; left: -1px; padding-right: 0; padding-left: 50px; }
+.toolbar.dock.expanded > .cmd { width: 410px; }
+/* inbox hugs its content: only as tall as the list, scrolling once it's long */
+.toolbar.dock.expanded > .inbox { width: 390px; height: auto; max-height: min(520px, calc(100vh - 24px)); top: 0; }
+.toolbar.dock.expanded > .inbox .list { flex: 0 1 auto; min-height: 0; }
+.toolbar.dock.expanded > .inspector { width: 350px; }
+/* the content area gets a divider from the pill's button column */
+.toolbar.dock.expanded > .cmd::after, .toolbar.dock.expanded > .inbox::after, .toolbar.dock.expanded > .inspector::after {
+  content: ""; position: absolute; top: 14px; bottom: 14px; right: 49px; width: 1px; background: rgba(255,255,255,.08); pointer-events: none; }
+.toolbar.dock.expanded.left > .cmd::after, .toolbar.dock.expanded.left > .inbox::after, .toolbar.dock.expanded.left > .inspector::after { right: auto; left: 49px; }
+/* floating (dragged-away) inbox/inspector keep their own card look */
+.toolbar.dock > .inbox, .toolbar.dock > .inspector { position: absolute; }
+
+/* grow animation: starts as the pill's own shape and opens out to the panel */
+/* 1) the pill stretches sideways at its own height, 2) then opens up/down to the full panel */
+@keyframes fx-expand {
+  0% { clip-path: inset(var(--pt, 40%) 0 var(--pb, 40%) calc(100% - 50px) round 24px); animation-timing-function: cubic-bezier(.5,0,.3,1); }
+  50% { clip-path: inset(var(--pt, 40%) 0 var(--pb, 40%) 0 round 24px); animation-timing-function: cubic-bezier(.4,0,.2,1); }
+  100% { clip-path: inset(0 0 0 0 round 22px); } }
+@keyframes fx-expand-left {
+  0% { clip-path: inset(var(--pt, 40%) calc(100% - 50px) var(--pb, 40%) 0 round 24px); animation-timing-function: cubic-bezier(.5,0,.3,1); }
+  50% { clip-path: inset(var(--pt, 40%) 0 var(--pb, 40%) 0 round 24px); animation-timing-function: cubic-bezier(.4,0,.2,1); }
+  100% { clip-path: inset(0 0 0 0 round 22px); } }
+.toolbar.dock.expanded > .enter { animation: fx-expand .5s linear both !important; transform: none; opacity: 1; }
+.toolbar.dock.expanded.left > .enter { animation-name: fx-expand-left !important; }
+/* the shape grows first (empty, just the pill's black surface); the content fades in once it's open */
+.toolbar.dock.expanded > .enter > * { animation: fx-content .2s ease-out .42s both; }
+@keyframes fx-content { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .toolbar.dock.expanded > .enter, .toolbar.dock.expanded > .enter > * { animation: none !important; } }
 `;

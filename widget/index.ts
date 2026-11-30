@@ -500,7 +500,6 @@ const THREAD_PARAM = "fixes_thread";
       if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return;
       d.moved = true;
       d.el.classList.add("dragging");
-      document.documentElement.style.cursor = "grabbing";
     }
     e.preventDefault();
     d.el.style.left = `${e.clientX}px`;
@@ -543,6 +542,124 @@ const THREAD_PARAM = "fixes_thread";
       });
   }
 
+  // ---------- drag a comment box out of the way (the comment itself stays where it's pinned) ----------
+  type BoxTarget = { kind: "thread"; t: Thread } | { kind: "draft"; d: Draft };
+  let boxDrag: { target: BoxTarget; card: HTMLElement; sx: number; sy: number; dx: number; dy: number; moved: boolean } | null = null;
+  // Where the user dropped the open box; kept until a different box opens.
+  let boxPos: { anchor: Anchor; left: number; top: number } | null = null;
+
+  function onBoxDown(e: PointerEvent, target: BoxTarget, card: HTMLElement) {
+    if (e.button !== 0) return;
+    const el = e.composedPath()[0] as Element;
+    // Typing, buttons, links and the message list keep working normally.
+    if (el.closest?.("textarea, input, button, a, img, .card-body, .mentions, .c-details")) return;
+    if (target.kind === "thread" && !el.closest?.(".card-head")) return;
+    const r = card.getBoundingClientRect();
+    boxDrag = { target, card, sx: e.clientX, sy: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
+  }
+  function onBoxMove(e: PointerEvent) {
+    const d = boxDrag;
+    if (!d) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return;
+      d.moved = true;
+      d.card.classList.add("dragging");
+    }
+    e.preventDefault();
+    const r = d.card.getBoundingClientRect();
+    d.card.style.left = `${clamp(e.clientX - d.dx, 8, innerWidth - r.width - 8)}px`;
+    d.card.style.top = `${clamp(e.clientY - d.dy, 8, innerHeight - Math.min(r.height, 120) - 8)}px`;
+  }
+  function onBoxUp() {
+    const d = boxDrag;
+    boxDrag = null;
+    if (!d?.moved) return;
+    pinDragged = true; // swallow the click the browser fires when the drag ends over the page
+    setTimeout(() => (pinDragged = false), 0);
+    d.card.classList.remove("dragging");
+    document.documentElement.style.cursor = "";
+    boxPos = {
+      anchor: d.target.kind === "thread" ? d.target.t : d.target.d,
+      left: parseFloat(d.card.style.left) || 0,
+      top: parseFloat(d.card.style.top) || 0,
+    };
+  }
+
+  // ---------- drag any panel (menu, unread preview, inbox, inspector) by its header ----------
+  const PANELS: Record<string, { panel: string; handle: string }> = {
+    menu: { panel: ".cmd", handle: ".cmd-head" },
+    peek: { panel: ".peek", handle: ".peek-head" },
+    inbox: { panel: ".inbox", handle: ".inbox-head" },
+    inspector: { panel: ".inspector", handle: ".ins-head, .ins-el" },
+  };
+  const panelPos: Record<string, { left: number; top: number; h?: number }> = {}; // forgotten when the panel closes
+  const panelKeep: Record<string, { top: number; h: number }> = {}; // open panel's top/size, so re-renders don't jump
+  let panelDrag: { key: string; el: HTMLElement; sx: number; sy: number; dx: number; dy: number; moved: boolean } | null = null;
+
+  function onPanelDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const t = e.composedPath()[0] as Element;
+    if (!t?.closest || t.closest("button, input, textarea, a, select")) return;
+    for (const [key, { panel, handle }] of Object.entries(PANELS)) {
+      if (!t.closest(handle)) continue;
+      const el = t.closest<HTMLElement>(panel);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      panelDrag = { key, el, sx: e.clientX, sy: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
+      e.stopPropagation(); // don't also drag the pill (menu/preview live inside it)
+      return;
+    }
+  }
+  function pinPanel(el: HTMLElement, left: number, top: number, h?: number) {
+    const r = el.getBoundingClientRect();
+    Object.assign(el.style, {
+      position: "fixed",
+      transform: "none",
+      right: "auto",
+      bottom: "auto",
+      left: `${clamp(left, 8, innerWidth - r.width - 8)}px`,
+      top: `${clamp(top, 8, innerHeight - 60)}px`,
+      ...(h ? { height: `${Math.min(h, innerHeight - 16)}px` } : {}),
+    });
+  }
+  function onPanelMove(e: PointerEvent) {
+    const d = panelDrag;
+    if (!d) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return;
+      d.moved = true;
+      d.el.classList.add("dragging");
+    }
+    e.preventDefault();
+    const h = d.key === "inbox" ? d.el.getBoundingClientRect().height : undefined; // the inbox normally stretches top-to-bottom
+    pinPanel(d.el, e.clientX - d.dx, e.clientY - d.dy, h);
+  }
+  function onPanelUp() {
+    const d = panelDrag;
+    panelDrag = null;
+    if (!d?.moved) return;
+    pinDragged = true; // swallow the click that ends the drag
+    setTimeout(() => (pinDragged = false), 0);
+    d.el.classList.remove("dragging");
+    panelPos[d.key] = { left: parseFloat(d.el.style.left), top: parseFloat(d.el.style.top), h: parseFloat(d.el.style.height) || undefined };
+    // Grabbing the header takes focus away; give the menu its search box back so typing keeps working.
+    if (d.key === "menu") autofocusKey = "menu";
+    render();
+  }
+  /** Re-apply dropped positions after each render; forget panels that have closed. */
+  function placePanels() {
+    for (const [key, { panel }] of Object.entries(PANELS)) {
+      const el = root.querySelector<HTMLElement>(panel);
+      if (!el) {
+        delete panelPos[key];
+        delete panelKeep[key];
+        continue;
+      }
+      const pos = panelPos[key];
+      if (pos && !(panelDrag?.moved && panelDrag.el === el)) pinPanel(el, pos.left, pos.top, pos.h);
+    }
+  }
+
   // ---------- movable toolbar ----------
   let toolbarEl: HTMLElement | null = null;
   let drag: { sx: number; sy: number; left: number; top: number; w: number; h: number; moved: boolean } | null = null;
@@ -565,11 +682,19 @@ const THREAD_PARAM = "fixes_thread";
     // Panels open towards the middle of the screen, and stay inside the viewport vertically.
     const b = el.getBoundingClientRect();
     el.classList.toggle("left", b.left + b.width / 2 < innerWidth / 2);
-    const cmd = el.querySelector<HTMLElement>(".cmd, .peek");
-    if (cmd) {
+    const cmd = el.querySelector<HTMLElement>(".cmd, .peek, .inbox, .inspector");
+    const key = cmd && (cmd.classList.contains("cmd") ? "menu" : cmd.classList.contains("peek") ? "peek" : cmd.classList.contains("inbox") ? "inbox" : "inspector");
+    if (cmd && key && !panelPos[key]) {
+      // While a panel stays open (switching inbox tabs, filtering the menu) it keeps its top edge and
+      // never shrinks below the size it opened at, so nothing jumps around.
+      const keep = cmd.classList.contains("enter") ? undefined : panelKeep[key];
+      if (keep) cmd.style.minHeight = `${keep.h}px`;
       const ph = cmd.offsetHeight;
-      const top = clamp(b.top + b.height / 2 - ph / 2, 12, innerHeight - ph - 12);
+      const top = clamp(keep ? keep.top : b.top + b.height / 2 - ph / 2, 12, innerHeight - ph - 12);
+      panelKeep[key] = { top, h: Math.max(keep?.h ?? 0, ph) };
       cmd.style.top = `${Math.round(top - b.top)}px`;
+      cmd.style.setProperty("--pt", `${Math.round(b.top - top)}px`);
+      cmd.style.setProperty("--pb", `${Math.round(top + ph - b.bottom)}px`);
     }
   }
 
@@ -586,7 +711,7 @@ const THREAD_PARAM = "fixes_thread";
 
   function onDragStart(e: PointerEvent) {
     if (e.button !== 0 || !toolbarEl) return;
-    if ((e.composedPath()[0] as Element)?.closest?.(".menu, .cmd")) return;
+    if ((e.composedPath()[0] as Element)?.closest?.(".menu, .cmd, .peek")) return;
     const r = toolbarEl.getBoundingClientRect();
     drag = { sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height, moved: false };
   }
@@ -702,6 +827,8 @@ const THREAD_PARAM = "fixes_thread";
 
   function onMove(e: MouseEvent) {
     if ((!commenting && !inspecting) || draft) return;
+    // Not while dragging something, and not over the widget itself (targetAt briefly hides it).
+    if (panelDrag || boxDrag || pinDrag || drag || ownEvent(e)) return;
     const el = targetAt(e.clientX, e.clientY);
     if (!el || el === document.documentElement || el === document.body) {
       highlight.style.display = hlLabel.style.display = "none";
@@ -754,6 +881,11 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   function onClick(e: MouseEvent) {
+    if (pinDragged) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (ownEvent(e)) return;
     if (accountMenu || reactFor) {
       accountMenu = false;
@@ -844,6 +976,9 @@ const THREAD_PARAM = "fixes_thread";
     } else if (k === "i" && me) {
       e.preventDefault();
       inbox = !inbox;
+      accountMenu = false;
+      inspecting = false;
+      inspected = null;
       render();
     } else if (k === "x") {
       e.preventDefault();
@@ -860,6 +995,7 @@ const THREAD_PARAM = "fixes_thread";
     commenting = false;
     draft = null;
     accountMenu = false;
+    inbox = false;
     highlight.style.display = hlLabel.style.display = "none";
     render();
   }
@@ -1028,14 +1164,39 @@ const THREAD_PARAM = "fixes_thread";
     });
   };
 
-  async function copyLink(t: Thread) {
+  // Which copy button is showing its "Copied" state (kept in state so it survives re-renders).
+  let copiedKey: string | null = null;
+  let copiedTimer = 0;
+
+  /** Copy to the clipboard; the clicked button turns green with a check and a "Copied" bubble. */
+  async function copyText(text: string, key: string, what: string) {
     try {
-      await navigator.clipboard.writeText(threadLink(t));
-      flash("Link copied");
+      await navigator.clipboard.writeText(text);
     } catch {
-      prompt("Copy this link:", threadLink(t));
+      prompt(`Copy this ${what.toLowerCase()}:`, text);
+      return;
     }
+    copiedKey = key;
+    clearTimeout(copiedTimer);
+    copiedTimer = window.setTimeout(() => {
+      copiedKey = null;
+      render();
+    }, 1600);
+    flash(`${what} copied`); // also re-renders, showing the copied state
   }
+
+  /** Icon button that confirms a copy in place. */
+  const copyBtn = (key: string, iconName: IconName, title: string, onclick: () => void) => {
+    const done = copiedKey === key;
+    return h(
+      "button",
+      { className: `icon-btn ${done ? "copied" : ""}`, title: done ? "Copied" : title, "aria-label": done ? "Copied" : title, onclick },
+      icon(done ? "check" : iconName),
+      done && h("span", { className: "copied-tip", role: "status" }, "Copied"),
+    );
+  };
+
+  const copyLink = (t: Thread) => copyText(threadLink(t), `link:${t.id}`, "Link");
 
   // ---------- rich text: **bold**, `code`, links, @mentions ----------
   function formatText(body: string): DocumentFragment {
@@ -1332,7 +1493,7 @@ const THREAD_PARAM = "fixes_thread";
           flash(`Marked ${label(t)} as unread`);
           render();
         }),
-        iconBtn("link", "Copy link", () => copyLink(t)),
+        copyBtn(`link:${t.id}`, "link", "Copy link", () => copyLink(t)),
         iconBtn("x", "Close (Esc)", () => ((activeId = null), (editing = reactFor = null), render())),
       ),
       h(
@@ -1647,20 +1808,30 @@ const THREAD_PARAM = "fixes_thread";
           "inbox",
           unread ? `Inbox: ${unread} unread (I)` : "Inbox (I)",
           inbox,
-          () => ((inbox = !inbox), (accountMenu = false), render()),
+          () => ((inbox = !inbox), (accountMenu = false), (inspecting = false), (inspected = null), render()),
           unread > 0 && h("span", { className: "ucount" }, unread > 99 ? "99+" : String(unread)),
         ) : "",
       btn("inspect", inspecting ? "Stop inspecting (X)" : "Inspect CSS (X)", inspecting, toggleInspect),
       btn("menu", "Menu", accountMenu, () => {
         accountMenu = !accountMenu;
+        if (accountMenu) {
+          inbox = false;
+          inspecting = false;
+          inspected = null;
+        }
         menuQuery = "";
         menuIndex = 0;
         if (accountMenu) autofocusKey = "menu";
         render();
       }),
     );
-    if (accountMenu) tb.append(menuPanel());
-    else {
+    // The open panel (menu, inbox or inspector) grows out of the pill itself: same surface, the pill's
+    // buttons stay where they are on its edge. A panel that has been dragged away floats on its own.
+    const panelKey = accountMenu ? "menu" : me && inbox ? "inbox" : inspecting ? "inspector" : null;
+    if (panelKey) {
+      tb.append(panelKey === "menu" ? menuPanel() : panelKey === "inbox" ? inboxPanel() : inspectorPanel());
+      if (!panelPos[panelKey]) tb.classList.add("expanded");
+    } else {
       const p = unreadPeek();
       if (p) tb.append(p);
     }
@@ -1784,17 +1955,11 @@ const THREAD_PARAM = "fixes_thread";
         h(
           "button",
           {
-            className: "btn outline sm",
-            onclick: async () => {
-              try {
-                await navigator.clipboard.writeText(css);
-                flash("CSS copied");
-              } catch {
-                prompt("Copy CSS:", css);
-              }
-            },
+            className: `btn outline sm ${copiedKey === "css" ? "copied" : ""}`,
+            onclick: () => copyText(css, "css", "CSS"),
           },
-          "Copy CSS",
+          copiedKey === "css" && icon("check"),
+          copiedKey === "css" ? "Copied" : "Copy CSS",
         ),
         h(
           "button",
@@ -1815,21 +1980,6 @@ const THREAD_PARAM = "fixes_thread";
       ),
     );
     return panel;
-  }
-
-  /** Side panels (inspector, inbox) open next to the pill instead of underneath it. */
-  function placeInspector() {
-    const tb = toolbarEl?.getBoundingClientRect();
-    if (!tb) return;
-    for (const panel of root.querySelectorAll<HTMLElement>(".inspector, .inbox")) {
-      if (tb.left + tb.width / 2 > innerWidth / 2) {
-        panel.style.left = "auto";
-        panel.style.right = `${Math.round(innerWidth - tb.left + 12)}px`;
-      } else {
-        panel.style.right = "auto";
-        panel.style.left = `${Math.round(tb.right + 12)}px`;
-      }
-    }
   }
 
   // ---------- open animations ----------
@@ -1898,19 +2048,23 @@ const THREAD_PARAM = "fixes_thread";
         pinEls.push({ el, c: draft });
         root.append(el);
         const card = composer(draft);
+        const dr = draft;
+        card.addEventListener("pointerdown", (e) => onBoxDown(e, { kind: "draft", d: dr }, card));
         cardEl = { el: card, c: draft };
         root.append(card);
       } else {
         const t = findThread(activeId);
         if (t && t.pageUrl === normalisePage(location.href)) {
           const card = thread(t);
+          card.classList.add("movable");
+          card.addEventListener("pointerdown", (e) => onBoxDown(e, { kind: "thread", t }, card));
           cardEl = { el: card, c: t };
           root.append(card);
         }
       }
     }
     if (inspecting) {
-      root.append(highlight, hlLabel, inspectHL, inspectorPanel());
+      root.append(highlight, hlLabel, inspectHL);
       if (!inspected) root.append(h("div", { className: "hint" }, "Click an element to inspect it", h("span", { className: "kbd" }, "Esc"), "to stop"));
     }
     if (commenting && !draft) {
@@ -1932,7 +2086,6 @@ const THREAD_PARAM = "fixes_thread";
       b.style.top = `${Math.max(44, selBubble.rect.top)}px`;
       root.append(b);
     }
-    if (me && inbox) root.append(inboxPanel());
     root.append(toolbar());
 
     document.documentElement.style.cursor = (commenting && !draft) || inspecting ? "crosshair" : "";
@@ -1959,7 +2112,7 @@ const THREAD_PARAM = "fixes_thread";
 
   function reposition() {
     placeToolbar();
-    placeInspector();
+    placePanels();
     if (inspecting && inspected?.isConnected) {
       const r = inspected.getBoundingClientRect();
       Object.assign(inspectHL.style, { display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
@@ -1972,9 +2125,16 @@ const THREAD_PARAM = "fixes_thread";
       el.style.top = `${p.y}px`;
       el.style.display = p.y < -30 || p.y > innerHeight + 30 ? "none" : "";
     }
-    if (cardEl) {
-      const p = pinPoint(cardEl.c);
-      placeCard(cardEl.el, p.x, p.y);
+    if (boxPos && boxPos.anchor !== cardEl?.c) boxPos = null;
+    if (cardEl && !(boxDrag?.moved && boxDrag.card === cardEl.el)) {
+      if (boxPos) {
+        const r = cardEl.el.getBoundingClientRect();
+        cardEl.el.style.left = `${clamp(boxPos.left, 8, innerWidth - r.width - 8)}px`;
+        cardEl.el.style.top = `${clamp(boxPos.top, 8, innerHeight - Math.min(r.height, 120) - 8)}px`;
+      } else {
+        const p = pinPoint(cardEl.c);
+        placeCard(cardEl.el, p.x, p.y);
+      }
     }
     if (selBubble) {
       const r = selBubble.range.getBoundingClientRect();
@@ -2002,6 +2162,11 @@ const THREAD_PARAM = "fixes_thread";
   addEventListener("pointermove", onDragMove, { passive: false });
   addEventListener("pointermove", onPinMove, { passive: false });
   addEventListener("pointerup", onPinUp);
+  addEventListener("pointermove", onBoxMove, { passive: false });
+  addEventListener("pointerup", onBoxUp);
+  shadow.addEventListener("pointerdown", (e) => onPanelDown(e as PointerEvent), true);
+  addEventListener("pointermove", onPanelMove, { passive: false });
+  addEventListener("pointerup", onPanelUp);
   addEventListener("pointerup", onDragEnd);
   addEventListener("pointercancel", onDragEnd);
   addEventListener("scroll", schedule, { passive: true, capture: true });
