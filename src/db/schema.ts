@@ -1,7 +1,23 @@
-import { pgTable, text, timestamp, jsonb, real, index, integer, primaryKey } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, jsonb, real, index, integer, primaryKey, boolean } from "drizzle-orm/pg-core";
+import type { Prefs } from "../lib/preferences";
+
+// A team's shared space. Projects belong to one; people join it by creating it or accepting a
+// project invite. Created during onboarding.
+export const workspaces = pgTable("workspaces", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  // URL-safe handle, unique across this Fixes server.
+  slug: text("slug").notNull().unique(),
+  // Answer from the create-workspace form (optional).
+  companySize: text("company_size"),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
+  // null only for projects from before workspaces (adopted by their owner's workspace).
+  workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
   // "Anyone with the link can join": the secret in the join link. null = link sharing off.
   joinToken: text("join_token"),
   name: text("name").notNull(),
@@ -96,6 +112,15 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   // Ready-to-use image URL: an uploaded photo (/api/avatars/<id>?v=…) or the Google profile photo. Null → initials.
   avatarUrl: text("avatar_url"),
+  // What they do (asked when creating a workspace): designer, engineer, …
+  jobRole: text("job_role"),
+  // Finished the welcome steps. null → the app sends them to /onboarding first.
+  onboardedAt: timestamp("onboarded_at", { withTimezone: true }),
+  // Email preferences chosen during onboarding.
+  emailChangelog: boolean("email_changelog").notNull().default(false),
+  emailTips: boolean("email_tips").notNull().default(false),
+  // Settings shared by the dashboard and the widget on every site (see lib/preferences).
+  prefs: jsonb("prefs").$type<Partial<Prefs>>().notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -110,6 +135,21 @@ export const userAvatars = pgTable("user_avatars", {
 });
 
 export type Role = "owner" | "member";
+
+export const workspaceMembers = pgTable(
+  "workspace_members",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["owner", "member"] }).notNull().default("member"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.userId] }), index("workspace_members_user_idx").on(t.userId)],
+);
 
 export const projectMembers = pgTable(
   "project_members",
@@ -215,5 +255,6 @@ export const commentViews = pgTable(
 export type User = typeof users.$inferSelect;
 export type ApiToken = typeof apiTokens.$inferSelect;
 export type Project = typeof projects.$inferSelect;
+export type Workspace = typeof workspaces.$inferSelect;
 export type Comment = typeof comments.$inferSelect;
 export type Reply = typeof replies.$inferSelect;

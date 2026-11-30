@@ -315,7 +315,8 @@ textarea::placeholder { color: var(--muted-foreground); }
 .cmd-item.sel svg { color: var(--foreground); }
 .cmd-item .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-item .count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: #3b82f6; color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }
-.cmd-item.danger, .cmd-item.danger svg { color: #f87171; }
+.cmd-item.danger, .cmd-item.danger svg { color: #dc2626; }
+.cmd-item.danger.sel { background: rgba(220,38,38,.12); }
 .cmd-empty { padding: 18px 10px; text-align: center; color: var(--muted-foreground); font-size: 13px; }
 
 /* composer (new comment) */
@@ -371,6 +372,24 @@ textarea::placeholder { color: var(--muted-foreground); }
 .sw { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(var(--dk-ink) / .25); flex-shrink: 0; }
 .clip { display: block; overflow: hidden; text-overflow: ellipsis; }
 .ins-foot { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border); }
+/* One fixed height whatever is picked: no jump between the empty state and elements with more or fewer
+   sections. The sections scroll; the element name and the buttons stay put. */
+.inspector { height: min(540px, calc(100vh - 24px)); }
+.toolbar.dock.expanded > .inspector { height: min(540px, calc(100vh - 24px)); }
+.ins-head, .ins-el, .ins-foot { flex-shrink: 0; }
+.ins-body { flex: 1; overscroll-behavior: contain; }
+.ins-empty { flex: 1; justify-content: center; padding-bottom: 48px; }
+.ins-empty .empty-ic { margin-bottom: 8px; }
+.ins-foot { margin-top: auto; }
+.ins-swap { animation: fx-ins-swap .18s ease-out both; }
+@keyframes fx-ins-swap { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+/* switching elements: only the values that changed refresh, the rest of the panel holds still */
+.ins-row.chg .v, .ins-el .chg { animation: fx-ins-chg .22s ease-out both; }
+@keyframes fx-ins-chg { from { opacity: .2; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+/* box-model numbers are centred with transform, so they only fade */
+.bm .chg { animation: fx-ins-fade .22s ease-out both; }
+@keyframes fx-ins-fade { from { opacity: .2; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .ins-swap, .ins-row.chg .v, .ins-el .chg, .bm .chg { animation: none; } }
 .bm { position: relative; display: flex; align-items: center; justify-content: center; padding: 18px 26px; border-radius: 4px;
   font-family: "Geist Mono", ui-monospace, monospace; font-size: 10.5px; }
 .bm.m { background: rgba(251,146,60,.14); border: 1px dashed rgba(251,146,60,.5); }
@@ -522,30 +541,6 @@ button.stack { border: 0; background: none; padding: 2px 4px; border-radius: 999
 button.stack:hover { background: rgb(var(--dk-ink) / .08); color: var(--foreground); }
 button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px; }
 
-/* ---------- priority (P0 urgent … P3 low) ---------- */
-.root { --p0: #ef4444; --p1: #f97316; --p2: #3b82f6; --p3: #71717a; }
-.prio { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 5px; font-size: 10.5px; font-weight: 700;
-  font-family: "Geist Mono", ui-monospace, monospace; letter-spacing: .02em; color: #fff; }
-.prio.p0, .pin-prio.p0, .prio-btn.p0 { --pc: var(--p0); }
-.prio.p1, .pin-prio.p1, .prio-btn.p1 { --pc: var(--p1); }
-.prio.p2, .pin-prio.p2, .prio-btn.p2 { --pc: var(--p2); }
-.prio.p3, .pin-prio.p3, .prio-btn.p3 { --pc: var(--p3); }
-.prio { background: var(--pc); }
-.pin-prio { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 13px 13px 13px 2px;
-  background: var(--pc); color: #fff; font-size: 11px; font-weight: 700; font-family: "Geist Mono", ui-monospace, monospace; }
-.prio-pick { position: relative; display: inline-flex; }
-.prio-btn { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: 6px; cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--pc) 45%, transparent); background: color-mix(in srgb, var(--pc) 14%, transparent);
-  color: var(--pc); font-size: 11px; font-weight: 700; font-family: "Geist Mono", ui-monospace, monospace; }
-.prio-btn::after { content: ""; width: 0; height: 0; border-left: 3px solid transparent; border-right: 3px solid transparent; border-top: 4px solid currentColor; opacity: .8; }
-.prio-btn:hover { background: color-mix(in srgb, var(--pc) 22%, transparent); }
-.prio-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; min-width: 150px; padding: 4px; background: var(--card);
-  color: var(--foreground); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg); animation: fx-pop .14s ease-out both; }
-.composer .prio-menu { top: auto; bottom: calc(100% + 6px); }
-.prio-menu .mi { height: 30px; font-size: 13px; font-weight: 400; font-family: inherit; }
-.prio-menu .mi.sel { background: var(--accent); }
-.prio-menu .kbd-check { margin-left: auto; color: var(--muted-foreground); }
-.c-tools .prio-pick { margin-right: 4px; }
 
 /* ---------- tooltips ---------- */
 .tip { position: fixed; z-index: 10; display: flex; align-items: center; gap: 6px; max-width: 280px; padding: 5px 8px;
@@ -605,7 +600,11 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .filter-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border: 0; border-radius: 8px; background: none;
   color: var(--muted-foreground); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .filter-btn:hover, .filter-btn.on { background: var(--accent); color: var(--foreground); }
-.inbox-menu { left: auto; right: 0; min-width: 190px; }
+.inbox-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; min-width: 190px; padding: 4px; background: var(--card);
+  color: var(--foreground); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg); animation: fx-pop .14s ease-out both; }
+.inbox-menu .mi { height: 30px; font-size: 13px; font-weight: 400; font-family: inherit; }
+.inbox-menu .mi.sel { background: var(--accent); }
+.inbox-menu .kbd-check { margin-left: auto; color: var(--muted-foreground); }
 .inbox-menu .menu-title { padding: 6px 8px 4px; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
 .inbox-menu .menu-sep { height: 1px; margin: 4px -4px; background: var(--border); }
 .tabs { display: flex; align-items: center; gap: 16px; margin-top: 4px; padding-right: 6px; }
@@ -618,11 +617,8 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .tabs .mark-all { font-size: 12px; }
 .inbox-head.v2 .tabs .grow { flex: 1; }
 
-.item.v2 { position: relative; padding: 12px 14px 12px 17px; }
-.item.v2::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--pc); opacity: .9; }
-.item.v2.p0 { --pc: var(--p0); } .item.v2.p1 { --pc: var(--p1); } .item.v2.p2 { --pc: var(--p2); } .item.v2.p3 { --pc: var(--p3); }
+.item.v2 { position: relative; padding: 12px 14px; }
 .item.v2.is-resolved { opacity: .62; }
-.item.v2.is-resolved::before { background: var(--muted-foreground); }
 .item.v2 .item-top b { font-weight: 600; font-size: 13px; }
 .item.v2 .item-top .when { font-size: 11.5px; }
 .item.v2 .item-body { margin-top: 3px; font-size: 13px; line-height: 1.45; color: var(--foreground); opacity: .82; }
@@ -638,23 +634,23 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .empty-ic { display: flex; width: 40px; height: 40px; margin: 0 auto 12px; align-items: center; justify-content: center; border-radius: 12px;
   background: var(--muted); color: var(--muted-foreground); }
 
-/* ---------- close button: one position for every panel ----------
+/* ---------- close button: comment threads and the unread preview ----------
    28px button, 8px from the panel's top and right edges (outside the pill's 50px column when docked).
-   Header rows are 44px tall so the close lines up with the title and the other header buttons. */
-.card, .inbox, .inspector, .peek, .cmd { --x-gap: 0px; }
-.panel-x { position: absolute; top: 8px; right: calc(8px + var(--x-gap)); z-index: 4; }
-.toolbar.dock.expanded > .cmd, .toolbar.dock.expanded > .inbox, .toolbar.dock.expanded > .inspector { --x-gap: 50px; }
-.toolbar.dock.expanded.left > .cmd, .toolbar.dock.expanded.left > .inbox, .toolbar.dock.expanded.left > .inspector { --x-gap: 4px; }
+   Header rows are 44px tall so the close lines up with the title and the other header buttons.
+   (Panels that open from the pill — Toolbar, Share, Comments, Inspect — close from their pill button instead.) */
+.panel-x { position: absolute; top: 8px; right: 8px; z-index: 4; }
 /* keep header content clear of it */
-.card-head, .ins-head, .peek-head { min-height: 44px; box-sizing: border-box; padding-right: 44px; }
+.card-head, .peek-head { min-height: 44px; box-sizing: border-box; padding-right: 44px; }
 .card-head { position: relative; }
 .card-head::after { content: ""; position: absolute; right: 39px; top: 14px; bottom: 14px; width: 1px; background: var(--border); }
 .inbox-head.v2 { padding-top: 6px; }
-.inbox-head.v2 .row1 { padding-right: 36px; }
-.cmd-head { padding-right: 44px; }
+
 .cmd-head.share-head { padding-top: 8px; padding-bottom: 8px; min-height: 44px; box-sizing: border-box; }
 .cmd-head .cmd-chip { vertical-align: middle; }
-.cmd-search { margin-right: -32px; }
+/* pill button standing in as a panel's close */
+.tb.closer svg { animation: fx-closer .2s cubic-bezier(.2,.9,.3,1.2) both; }
+@keyframes fx-closer { from { transform: rotate(-90deg) scale(.6); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tb.closer svg { animation: none; } }
 
 /* ---------- share access v2 ---------- */
 .cmd.share { display: flex; flex-direction: column; max-height: min(640px, calc(100vh - 24px)); }
@@ -691,6 +687,16 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .share-access { border: 1px solid var(--border); border-radius: 12px; padding: 10px; transition: border-color .15s, background .15s; }
 .share-access.on { border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.05); }
 .share-access.skeleton { height: 58px; box-sizing: border-box; }
+.sk { display: block; border-radius: 6px; background: linear-gradient(90deg, rgb(var(--dk-ink) / .06) 25%, rgb(var(--dk-ink) / .12) 50%, rgb(var(--dk-ink) / .06) 75%) 0 0 / 300% 100%;
+  animation: fx-sk 1.4s ease-in-out infinite; }
+.share-body .share-person.sk-row:hover { background: transparent; }
+.sk-row .grow { gap: 6px; }
+.sk-av { width: 32px; height: 32px; flex-shrink: 0; border-radius: 999px; }
+.sk-line { height: 10px; max-width: 100%; }
+.sk-line.sm { height: 8px; opacity: .8; }
+.sk-role { width: 52px; height: 22px; flex-shrink: 0; border-radius: 999px; }
+@keyframes fx-sk { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 .share-access-row { display: flex; align-items: center; gap: 10px; }
 .share-access-ic { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
   background: rgb(var(--dk-ink) / .08); color: var(--muted-foreground); }
@@ -730,6 +736,19 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 @keyframes fx-spin { to { transform: rotate(360deg); } }
 .kbds { display: inline-flex; gap: 4px; margin-left: auto; }
 .cmd-item .ext { margin-left: auto; display: flex; }
+.cmd-value { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted-foreground); font-size: 12.5px; }
+.cmd-value svg { width: 14px; height: 14px; transition: transform .18s ease; }
+.cmd-value.open svg { transform: rotate(180deg); }
+.cmd-dd { margin: 2px 6px 6px 36px; padding: 4px; border-radius: 10px; background: rgb(var(--dk-ink) / .04); border: 1px solid rgb(var(--dk-ink) / .08);
+  animation: fx-pop .16s ease-out both; }
+.cmd-dd-opt { display: flex; width: 100%; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--foreground); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.cmd-dd-opt svg { width: 15px; height: 15px; color: var(--muted-foreground); }
+.cmd-dd-opt .label { flex: 1; }
+.cmd-dd-opt:hover { background: rgb(var(--dk-ink) / .07); }
+.cmd-dd-opt.on, .cmd-dd-opt.on svg { color: var(--foreground); }
+.cmd-dd-opt.on > svg:last-child { color: #3b82f6; }
+@media (prefers-reduced-motion: reduce) { .cmd-dd { animation: none; } .cmd-value svg { transition: none; } }
 .cmd-item .ext svg { width: 14px; height: 14px; }
 .cmd-item .kbds + .ext { margin-left: 0; }
 
@@ -758,5 +777,89 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .root ::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--foreground) 40%, transparent); }
 @supports not selector(::-webkit-scrollbar) {
   .root * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--foreground) 22%, transparent) transparent; }
+}
+
+/* ---------- site status card (top of the Toolbar menu) ---------- */
+.cmd-status.v2 { gap: 10px; padding: 8px 8px 8px 8px; border: 1px solid var(--border); background: rgb(var(--dk-ink) / .03); border-radius: 12px; margin-bottom: 8px; }
+.site-tile { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 9px;
+  background: hsl(var(--th) 70% 50% / .16); color: hsl(var(--th) 75% 62%); font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.root.light .site-tile { color: hsl(var(--th) 65% 38%); }
+.site-tile .live { position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 2px var(--dk-bg); }
+.cmd-status.v2 .meta { gap: 1px; }
+.cmd-status.v2 .meta b { font-size: 13px; font-weight: 600; letter-spacing: -.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-status.v2 .meta > span { display: flex; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.cmd-status.v2 .meta .host { flex-shrink: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-status.v2 .meta .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
+button.stack.v2 { display: inline-flex; align-items: center; gap: 0; height: 32px; padding: 0 4px 0 5px; border-radius: 999px; border: 1px solid var(--border); background: var(--dk-bg); }
+button.stack.v2:hover { border-color: rgb(var(--dk-ink) / .25); background: rgb(var(--dk-ink) / .06); }
+button.stack.v2 .avatar { width: 22px; height: 22px; font-size: 10px; box-shadow: 0 0 0 2px var(--dk-bg); }
+button.stack.v2 .avatar + .avatar { margin-left: -6px; }
+button.stack.v2 .more { margin-left: 4px; font-size: 11px; font-weight: 500; color: var(--muted-foreground); }
+button.stack.v2 .add { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: 2px; border-radius: 50%; color: var(--muted-foreground); }
+button.stack.v2 .avatar ~ .add { margin-left: 4px; }
+button.stack.v2 .add svg { width: 14px; height: 14px; margin: 0; }
+button.stack.v2:hover .add { color: var(--foreground); }
+
+/* ---------- settings screen (Toolbar → Settings) ---------- */
+.set-body .share-sec.first { margin-top: 2px; }
+.set-card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.set-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.set-row + .set-row { border-top: 1px solid var(--border); }
+.set-row .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.set-row b { font-size: 13px; font-weight: 500; }
+.set-row .grow span { font-size: 12px; color: var(--muted-foreground); }
+.set-row.stack-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgb(var(--dk-ink) / .07); }
+.seg-opt { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; cursor: pointer;
+  background: none; color: var(--muted-foreground); font: inherit; font-size: 12.5px; font-weight: 500; transition: background .12s, color .12s; }
+.seg-opt:hover { color: var(--foreground); }
+.seg-opt.on { background: var(--dk-bg); color: var(--foreground); box-shadow: 0 1px 2px rgb(0 0 0 / .2), 0 0 0 1px rgb(var(--dk-ink) / .08); }
+.seg-opt svg { width: 13px; height: 13px; }
+.set-btn { height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border); background: none; color: var(--foreground); cursor: pointer;
+  font: inherit; font-size: 12.5px; font-weight: 500; }
+.set-btn:hover:not(:disabled) { background: rgb(var(--dk-ink) / .06); }
+.set-btn:disabled { opacity: .45; cursor: default; }
+/* ---------- glass: frosted, see-through surfaces with a light-catching edge ---------- */
+.root {
+  --glass-bg: rgb(10 10 10 / .74); --glass-inset: rgb(255 255 255 / .10);
+  --glass-edge-hi: rgb(255 255 255 / .34); --glass-edge-lo: rgb(255 255 255 / .07); --glass-edge-mid: rgb(255 255 255 / .18);
+}
+.root.light {
+  --glass-bg: rgb(255 255 255 / .74); --glass-inset: rgb(255 255 255 / .9);
+  --glass-edge-hi: rgb(9 9 11 / .20); --glass-edge-lo: rgb(9 9 11 / .06); --glass-edge-mid: rgb(9 9 11 / .12);
+}
+/* The pill blurs only while it's on its own: a blurring parent would stop the open panel inside it from seeing the page. */
+.toolbar.dock:not(.expanded),
+.toolbar.dock.expanded > .cmd, .toolbar.dock.expanded > .inbox, .toolbar.dock.expanded > .inspector,
+.cmd, .peek, .inspector, .card.composer {
+  border-color: transparent;
+}
+.toolbar.dock:not(.expanded) { box-shadow: inset 0 1px 0 var(--glass-inset), 0 0 0 1px rgb(0 0 0 / .25), 0 12px 32px rgb(0 0 0 / .35); }
+.toolbar.dock.expanded > .cmd, .toolbar.dock.expanded > .inbox, .toolbar.dock.expanded > .inspector,
+.cmd, .peek, .inspector, .card.composer {
+  box-shadow: inset 0 1px 0 var(--glass-inset), 0 24px 64px rgb(0 0 0 / .45);
+}
+.toolbar.dock:not(.expanded)::before,
+.toolbar.dock.expanded > .cmd::before, .toolbar.dock.expanded > .inbox::before, .toolbar.dock.expanded > .inspector::before,
+.cmd::before, .peek::before, .inspector::before, .card.composer::before {
+  content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none; border-radius: inherit; padding: 1px;
+  background: linear-gradient(140deg, var(--glass-edge-hi), var(--glass-edge-lo) 35%, var(--glass-edge-lo) 65%, var(--glass-edge-mid));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .toolbar.dock:not(.expanded),
+  .toolbar.dock.expanded > .cmd, .toolbar.dock.expanded > .inbox, .toolbar.dock.expanded > .inspector,
+  .cmd, .peek, .inspector, .card.composer {
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .toolbar.dock:not(.expanded),
+  .toolbar.dock.expanded > .cmd, .toolbar.dock.expanded > .inbox, .toolbar.dock.expanded > .inspector,
+  .cmd, .peek, .inspector, .card.composer {
+    background: var(--dk-bg); -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
 }
 `;

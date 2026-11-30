@@ -4,6 +4,7 @@ import { getDb, schema } from "@/db";
 import type { CommentMeta } from "@/db/schema";
 import { widgetThreads } from "@/lib/widget-data";
 import { requireWidgetUser, widgetUser } from "@/lib/widget-auth";
+import { normalizePrefs } from "@/lib/preferences";
 import { handle, json, markWidgetSeen, normalisePageUrl, num, preflight, projectForKey, str, ApiError } from "@/lib/widget-api";
 
 export const OPTIONS = preflight;
@@ -24,7 +25,7 @@ export function GET(req: Request) {
     const all = searchParams.get("scope") === "all";
     return json(req, {
       comments: await widgetThreads(project.id, user.id, all ? undefined : pageUrl),
-      user,
+      user: { ...user, prefs: normalizePrefs(user.prefs) },
       project: { id: project.id, name: project.name, prefix: project.prefix },
     });
   });

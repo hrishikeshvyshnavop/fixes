@@ -5,11 +5,11 @@ import type { User } from "@/db/schema";
 import { logout } from "@/app/auth-actions";
 import { hue } from "@/lib/ui";
 import { Avatar } from "./feedback";
-import { PROJECT_TYPES, type ProjectType } from "@/lib/project-types";
 import { ThemeToggle } from "@/app/theme-toggle";
 import { InstallWidgetLink, NewProjectButton, SidebarNav } from "./sidebar-nav";
 import { ownedProjects, pendingInvitesFor } from "@/lib/queries";
 import { emailVerified } from "@/lib/auth";
+import { currentWorkspace } from "@/lib/workspaces";
 import { Notifications } from "./notifications";
 
 async function loadProjects(userId: string) {
@@ -41,11 +41,12 @@ function Logo() {
 }
 
 export async function Sidebar({ user }: { user: User }) {
-  const [rows, invitable, pending, verified] = await Promise.all([
+  const [rows, invitable, pending, verified, workspace] = await Promise.all([
     loadProjects(user.id),
     ownedProjects(user.id),
     pendingInvitesFor(user.email),
     emailVerified(),
+    currentWorkspace(user.id),
   ]);
   const invites = pending.map((i) => ({
     id: i.id,
@@ -56,14 +57,13 @@ export async function Sidebar({ user }: { user: User }) {
   }));
   const projects = rows.map((p) => ({ ...p, hue: hue(p.id) }));
   const totalOpen = rows.reduce((n, p) => n + p.open, 0);
-  const typeCounts = Object.fromEntries(PROJECT_TYPES.map((t) => [t, rows.filter((r) => r.type === t).length])) as Record<ProjectType, number>;
 
   return (
     <aside className="hidden w-[248px] shrink-0 flex-col md:flex">
       <div className="flex h-14 items-center justify-between px-4">
-        <Link href="/" className="flex items-center gap-2 rounded-md text-sm font-semibold">
+        <Link href="/" className="flex min-w-0 items-center gap-2 rounded-md text-sm font-semibold" title={workspace ? `${workspace.name} · Fixes` : "Fixes"}>
           <Logo />
-          Fixes
+          <span className="truncate">{workspace?.name ?? "Fixes"}</span>
         </Link>
         <div className="flex items-center gap-1.5">
           <Notifications invites={invites} verified={verified} email={user.email} />
@@ -71,18 +71,22 @@ export async function Sidebar({ user }: { user: User }) {
         </div>
       </div>
 
-      <SidebarNav projects={projects} totalOpen={totalOpen} typeCounts={typeCounts} invitable={invitable} />
+      <SidebarNav projects={projects} totalOpen={totalOpen} invitable={invitable} />
 
       <div className="space-y-2 border-t border-sidebar-border px-3 pt-3 pb-3">
         <InstallWidgetLink projectIds={projects.map((p) => p.id)} />
-        <div className="flex items-center gap-2 px-1">
-          <Link href="/workspace/settings" title="Profile & settings" className="shrink-0 rounded-full">
+        <div className="flex items-center gap-1">
+          <Link
+            href="/settings/profile"
+            title="Profile & settings"
+            className="group flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 transition-colors hover:bg-sidebar-accent"
+          >
             <Avatar name={user.name} src={user.avatarUrl} size={24} />
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate text-[13px] font-medium group-hover:text-sidebar-accent-foreground">{user.name}</div>
+              <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
+            </div>
           </Link>
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-[13px] font-medium">{user.name}</div>
-            <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
-          </div>
           <form action={logout}>
             <button
               title="Sign out"

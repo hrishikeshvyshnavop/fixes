@@ -12,6 +12,7 @@ import { isProjectType } from "@/lib/project-types";
 import { parseOrigins } from "@/lib/origins";
 import { getAppUrl } from "@/lib/app-url";
 import { inviteEmail, sendEmail } from "@/lib/email";
+import { currentWorkspace } from "@/lib/workspaces";
 
 const field = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -57,9 +58,11 @@ export async function createProject(_prev: ActionState, fd: FormData): Promise<A
   const user = await requireUser();
   const parsed = projectFields(fd);
   if ("error" in parsed) return { error: parsed.error };
+  const workspace = await currentWorkspace(user.id);
+  if (!workspace) redirect("/onboarding");
   const db = await getDb();
   const id = nanoid(10);
-  await db.insert(schema.projects).values({ id, publicKey: `pk_${nanoid(16)}`, ...parsed.values });
+  await db.insert(schema.projects).values({ id, workspaceId: workspace.id, publicKey: `pk_${nanoid(16)}`, ...parsed.values });
   await db.insert(schema.projectMembers).values({ projectId: id, userId: user.id, role: "owner" });
   refresh();
   redirect(`/projects/${id}/settings`);

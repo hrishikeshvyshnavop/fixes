@@ -170,6 +170,59 @@ CREATE TABLE IF NOT EXISTS user_avatars (
   data text NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Workspaces: projects belong to one; onboarding creates it.
+CREATE TABLE IF NOT EXISTS workspaces (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  slug text NOT NULL UNIQUE,
+  company_size text,
+  created_by text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS workspace_members (
+  workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role text NOT NULL DEFAULT 'member',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON workspace_members(user_id);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id text REFERENCES workspaces(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS projects_workspace_idx ON projects(workspace_id);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS job_role text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_changelog boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_tips boolean NOT NULL DEFAULT false;
+-- Settings shared by the dashboard and the widget (theme, shortcuts, …).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
+-- One-time, when onboarding ships: people who already use Fixes skip it, and each existing
+-- project owner gets a workspace holding the projects they own.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'onboarded_at') THEN
+    ALTER TABLE users ADD COLUMN onboarded_at timestamptz;
+    UPDATE users SET onboarded_at = now();
+    INSERT INTO workspaces (id, name, slug, created_by)
+      SELECT 'ws_' || u.id, coalesce(nullif(split_part(u.name, ' ', 1), ''), 'My') || chr(39) || 's workspace',
+             'ws-' || substr(md5(u.id), 1, 10), u.id
+      FROM users u
+      WHERE EXISTS (SELECT 1 FROM project_members pm WHERE pm.user_id = u.id AND pm.role = 'owner')
+      ON CONFLICT DO NOTHING;
+    INSERT INTO workspace_members (workspace_id, user_id, role)
+      SELECT w.id, w.created_by, 'owner' FROM workspaces w WHERE w.id = 'ws_' || w.created_by
+      ON CONFLICT DO NOTHING;
+    UPDATE projects p SET workspace_id = (
+      SELECT 'ws_' || pm.user_id FROM project_members pm
+      WHERE pm.project_id = p.id AND pm.role = 'owner' ORDER BY pm.created_at LIMIT 1
+    ) WHERE p.workspace_id IS NULL;
+    -- Everyone else on those projects joins the workspace as a member.
+    INSERT INTO workspace_members (workspace_id, user_id, role)
+      SELECT DISTINCT p.workspace_id, pm.user_id, 'member'
+      FROM project_members pm JOIN projects p ON p.id = pm.project_id
+      WHERE p.workspace_id IS NOT NULL
+      ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
 `;
 
 type DB = PgDatabase<PgQueryResultHKT, typeof schema>;

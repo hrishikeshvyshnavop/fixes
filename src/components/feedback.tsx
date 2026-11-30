@@ -200,21 +200,22 @@ export function FeedbackGroups({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       {nonEmpty.map((g) => (
-        <section key={g.key}>
-          <div className="sticky top-0 z-10 flex h-10 items-center gap-2.5 border-b border-border bg-muted/40 px-4 backdrop-blur">
-            <ChevronDownIcon size={12} className="text-muted-foreground" />
+        // Each group folds open/closed from its header (native <details>: no client JS needed).
+        <details key={g.key} open className="group/acc">
+          <summary className="sticky top-0 z-10 flex h-10 cursor-pointer list-none items-center gap-2.5 border-b border-border bg-muted/40 px-4 backdrop-blur select-none hover:bg-muted/70 [&::-webkit-details-marker]:hidden">
+            <ChevronDownIcon size={12} className="-rotate-90 text-muted-foreground transition-transform group-open/acc:rotate-0" />
             {g.icon}
             <span className="text-[13px] font-medium">{g.label}</span>
             <span className="text-[13px] text-muted-foreground tabular-nums">{g.items.length}</span>
             <span className="flex-1" />
             {g.action}
-          </div>
+          </summary>
           <ul>
             {g.items.map((c) => (
               <Row key={c.id} c={c} prefix={prefixes[c.projectId]} project={showProject ? projectNames[c.projectId] : undefined} />
             ))}
           </ul>
-        </section>
+        </details>
       ))}
     </div>
   );

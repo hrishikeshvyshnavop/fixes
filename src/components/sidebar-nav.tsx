@@ -1,10 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
-import { CircleUser, CreditCard, Gauge, Plug, UserPlus, Users } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { CreditCard, Gauge, Plug, Settings, UserPlus, Users } from "lucide-react";
 import { InviteButton, type InvitableProject } from "./invite-dialog";
-import { PROJECT_TYPES, TYPE_META, type ProjectType } from "@/lib/project-types";
 import { useState } from "react";
 import { ProjectIcon } from "./project-icon";
 import {
@@ -12,9 +11,7 @@ import {
   ChevronDownIcon,
   CodeIcon,
   InboxIcon,
-  LayersIcon,
   PenSquareIcon,
-  SlidersIcon,
 } from "./icons";
 
 export type SidebarProject = { id: string; name: string; open: number; hue: number; icon: string | null; color: string | null };
@@ -94,67 +91,44 @@ export function Swatch(props: { name: string; hue: number; icon?: string | null;
 export function SidebarNav({
   projects,
   totalOpen,
-  typeCounts,
   invitable,
 }: {
   projects: SidebarProject[];
   totalOpen: number;
-  typeCounts: Record<ProjectType, number>;
   invitable: InvitableProject[];
 }) {
   const path = usePathname();
   const currentProject = path.match(/^\/projects\/([^/]+)/)?.[1];
-  const typeParam = useSearchParams().get("type");
-  const onProjects = path === "/projects";
   return (
     <nav className="flex-1 overflow-y-auto px-3 pb-4">
       <div className="space-y-px">
         <Item href="/" exact icon={<InboxIcon />} count={totalOpen}>
           Inbox
         </Item>
-        <Item href="/projects" icon={<BoxIcon />} active={onProjects && !typeParam}>
+        <Item href="/projects" exact icon={<BoxIcon />}>
           All projects
         </Item>
       </div>
 
-      <Section title="Project types">
-        {PROJECT_TYPES.map((t) => {
-          const { Icon, label } = TYPE_META[t];
-          return (
-            <Item key={t} href={`/projects?type=${t}`} icon={<Icon size={16} strokeWidth={1.75} />} count={typeCounts[t]} active={onProjects && typeParam === t}>
-              {label}
-            </Item>
-          );
-        })}
-      </Section>
-
       <Section title="Your projects">
         {projects.length === 0 && <p className="px-2 py-1 text-xs text-muted-foreground">No projects yet</p>}
         {projects.map((p) => {
+          // One row per project; its settings open from the project page.
           const base = `/projects/${p.id}`;
-          const expanded = path === base || path.startsWith(base + "/");
+          const active = path === base || path.startsWith(base + "/");
           return (
-            <div key={p.id}>
-              <Link
-                href={base}
-                className="flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium text-sidebar-foreground/90 hover:bg-sidebar-accent/60"
-              >
-                <Swatch name={p.name} hue={p.hue} icon={p.icon} color={p.color} />
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                {!expanded && !!p.open && <span className="text-xs text-muted-foreground tabular-nums">{p.open}</span>}
-                <ChevronDownIcon size={12} className={`text-muted-foreground transition-transform ${expanded ? "" : "-rotate-90"}`} />
-              </Link>
-              {expanded && (
-                <div className="mt-px space-y-px">
-                  <Item href={base} exact indent icon={<LayersIcon />} count={p.open}>
-                    Feedback
-                  </Item>
-                  <Item href={`${base}/settings`} indent icon={<SlidersIcon />}>
-                    Settings
-                  </Item>
-                </div>
-              )}
-            </div>
+            <Link
+              key={p.id}
+              href={base}
+              aria-current={active ? "page" : undefined}
+              className={`flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium transition-colors ${
+                active ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/90 hover:bg-sidebar-accent/60"
+              }`}
+            >
+              <Swatch name={p.name} hue={p.hue} icon={p.icon} color={p.color} />
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+              {!!p.open && <span className="text-xs text-muted-foreground tabular-nums">{p.open}</span>}
+            </Link>
           );
         })}
       </Section>
@@ -185,8 +159,8 @@ export function SidebarNav({
         <Item href="/workspace/billing" icon={<CreditCard size={16} strokeWidth={1.75} />}>
           Billing
         </Item>
-        <Item href="/workspace/settings" icon={<CircleUser size={16} strokeWidth={1.75} />}>
-          Profile
+        <Item href="/settings" icon={<Settings size={16} strokeWidth={1.75} />}>
+          Settings
         </Item>
       </Section>
     </nav>

@@ -39,6 +39,23 @@ function subscribe(cb: () => void) {
   };
 }
 
+export type { Theme };
+
+/** Save and apply a theme (used by onboarding's style step). Every toggle on the page follows. */
+export function setThemePreference(t: Theme) {
+  try {
+    localStorage.setItem(KEY, t);
+  } catch {
+    /* storage blocked */
+  }
+  apply(t);
+  window.dispatchEvent(new Event(THEME_EVENT));
+}
+
+/** The saved theme, read on the client, and a subscription to changes (for useSyncExternalStore). */
+export const readTheme = read;
+export const subscribeTheme = subscribe;
+
 export function ThemeToggle() {
   // null on the server / first paint, so the label doesn't mismatch during hydration.
   const theme = useSyncExternalStore<Theme | null>(subscribe, read, () => null);

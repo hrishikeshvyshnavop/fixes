@@ -6,11 +6,12 @@ import type { Project, Role, User } from "@/db/schema";
 import { newToken, sha256 } from "@/lib/auth";
 import { auth } from "@/lib/neon-auth";
 import { ApiError } from "@/lib/widget-api";
+import { addProjectMember } from "@/lib/workspaces";
 
 const PENDING_MS = 10 * 60_000; // popup → widget hand-off window
 const SESSION_MS = 30 * 24 * 3600_000; // how long a widget stays signed in
 
-export type WidgetUser = Pick<User, "id" | "name" | "email" | "avatarUrl"> & { role: Role };
+export type WidgetUser = Pick<User, "id" | "name" | "email" | "avatarUrl"> & { role: Role; prefs?: unknown };
 
 /** Does the current Neon Auth session have a Google account linked? */
 export async function hasGoogleAccount(): Promise<boolean> {
@@ -59,10 +60,10 @@ export async function ensureCommenter(user: User, projectId: string, joinToken?:
   if (!invite) {
     // Joined through an "anyone with the link" link: become a member.
     if (!(await joinTokenValid(projectId, joinToken))) return false;
-    await db.insert(schema.projectMembers).values({ projectId, userId: user.id, role: "member" }).onConflictDoNothing();
+    await addProjectMember({ projectId, userId: user.id, role: "member" });
     return true;
   }
-  await db.insert(schema.projectMembers).values({ projectId, userId: user.id, role: invite.role }).onConflictDoNothing();
+  await addProjectMember({ projectId, userId: user.id, role: invite.role });
   await db.update(schema.invites).set({ acceptedAt: new Date() }).where(eq(schema.invites.id, invite.id));
   return true;
 }
@@ -130,7 +131,14 @@ export async function widgetUser(req: Request, project: Project): Promise<Widget
   if (!token) return null;
   const db = await getDb();
   const [row] = await db
-    .select({ id: schema.users.id, name: schema.users.name, email: schema.users.email, avatarUrl: schema.users.avatarUrl, role: schema.projectMembers.role })
+    .select({
+      id: schema.users.id,
+      name: schema.users.name,
+      email: schema.users.email,
+      avatarUrl: schema.users.avatarUrl,
+      role: schema.projectMembers.role,
+      prefs: schema.users.prefs,
+    })
     .from(schema.widgetSessions)
     .innerJoin(schema.users, eq(schema.users.id, schema.widgetSessions.userId))
     .innerJoin(

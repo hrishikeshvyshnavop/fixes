@@ -73,35 +73,36 @@ function platforms(src: string, key: string): Platform[] {
   ];
 }
 
+/** The snippet in a small code window: platform tabs across the top, copy in the corner, where-to-paste below. */
 export function InstallTabs({ src, publicKey }: { src: string; publicKey: string }) {
   const list = platforms(src, publicKey);
   const [active, setActive] = useState(list[0].id);
   const cur = list.find((p) => p.id === active)!;
   return (
-    <div>
-      <div role="tablist" aria-label="Platform" className="-mx-1 flex flex-wrap gap-1 pb-3">
-        {list.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            aria-selected={p.id === active}
-            onClick={() => setActive(p.id)}
-            className={`h-7 rounded-md px-2.5 text-[13px] font-medium transition-colors ${
-              p.id === active ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-            }`}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-      <p className="text-[13px] text-muted-foreground [&_code]:font-mono [&_code]:text-xs [&_code]:text-foreground">{cur.steps}</p>
-      <div className="mt-3 flex items-start gap-2">
-        <pre className="min-w-0 flex-1 overflow-x-auto rounded-md border border-border bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
-          {cur.code}
-        </pre>
+    <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
+      <div className="flex items-center gap-2 border-b border-border bg-muted/60 pr-2">
+        <div role="tablist" aria-label="Platform" className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto px-1.5 py-1.5 [scrollbar-width:none]">
+          {list.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={p.id === active}
+              onClick={() => setActive(p.id)}
+              className={`h-7 shrink-0 rounded-md px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                p.id === active ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
         <CopyButton text={cur.code} />
       </div>
+      <pre className="overflow-x-auto px-4 py-3.5 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap break-all text-foreground">{cur.code}</pre>
+      <p className="border-t border-border px-4 py-2.5 text-[12.5px] text-muted-foreground [&_code]:font-mono [&_code]:text-[11.5px] [&_code]:text-foreground">
+        {cur.steps}
+      </p>
     </div>
   );
 }

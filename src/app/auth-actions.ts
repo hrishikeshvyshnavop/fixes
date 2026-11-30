@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { getDb, schema } from "@/db";
 import { emailVerified, getUser, requireUser, safeNext, sha256, syncUser } from "@/lib/auth";
 import { auth } from "@/lib/neon-auth";
+import { addProjectMember } from "@/lib/workspaces";
 
 export type FormState = { error?: string; notice?: string; fields?: Record<string, string> } | undefined;
 
@@ -103,10 +104,7 @@ export async function acceptInvite(fd: FormData) {
   // The invite page explains each failure case; here we just bounce back to it.
   if (!invite || invite.email !== user.email) redirect(`/invite/${token}`);
 
-  await db
-    .insert(schema.projectMembers)
-    .values({ projectId: invite.projectId, userId: user.id, role: invite.role })
-    .onConflictDoNothing();
+  await addProjectMember({ projectId: invite.projectId, userId: user.id, role: invite.role });
   await db.update(schema.invites).set({ acceptedAt: new Date() }).where(eq(schema.invites.id, invite.id));
   redirect(`/projects/${invite.projectId}`);
 }
@@ -139,10 +137,7 @@ export async function acceptInviteInApp(fd: FormData) {
   const { user, invite, db } = await myInvite(field(fd, "inviteId"));
   if (!invite) return revalidatePath("/", "layout");
   if (!(await emailVerified())) throw new Error("Verify your email address, or open the invite link from your email.");
-  await db
-    .insert(schema.projectMembers)
-    .values({ projectId: invite.projectId, userId: user.id, role: invite.role })
-    .onConflictDoNothing();
+  await addProjectMember({ projectId: invite.projectId, userId: user.id, role: invite.role });
   await db.update(schema.invites).set({ acceptedAt: new Date() }).where(eq(schema.invites.id, invite.id));
   revalidatePath("/", "layout");
   redirect(`/projects/${invite.projectId}`);

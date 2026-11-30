@@ -24,7 +24,6 @@ type Reply = {
 type Thread = {
   id: string;
   number: number;
-  priority?: number; // 0 = P0 (urgent) … 3 = P3 (low)
   pageUrl: string;
   fullUrl: string;
   selector: string;
@@ -44,13 +43,14 @@ type Thread = {
   reactions: Reaction[];
   replies: Reply[];
 };
-type Me = { id: string; name: string; email: string; role: "owner" | "member"; avatarUrl?: string | null };
+// Settings synced to the person's account (same as the dashboard's Settings → Preferences).
+type Prefs = { theme?: "system" | "light" | "dark"; shortcuts: boolean; showPins: boolean; showResolved: boolean; inboxFilter: "open" | "resolved" | "all" };
+type Me = { id: string; name: string; email: string; role: "owner" | "member"; avatarUrl?: string | null; prefs?: Prefs };
 type Member = { id: string; name: string; email: string; avatarUrl?: string | null };
 type Anchor = { selector: string; offsetX: number; offsetY: number; pageX: number; pageY: number };
 type Details = { label: string; size: string; text: string };
 type Draft = Anchor & {
   details: Details;
-  priority?: number;
   quote?: string;
   screenshot?: Promise<string | null>; // started on send (or when details open), never while typing
   shotAt: { x: number; y: number; w: number; h: number; sx: number; sy: number }; // area + scroll at click time
@@ -121,7 +121,6 @@ const THREAD_PARAM = "fixes_thread";
   let inbox = false;
   let inboxScope: "page" | "all" = "page";
   let inboxFilter: "open" | "resolved" | "all" = "open";
-  let inboxSort: "newest" | "priority" = "newest";
   let inboxMenu = false; // show/sort dropdown
   let inboxSearch: string | null = null; // null = search box closed
   let activeId: string | null = null;
@@ -131,14 +130,15 @@ const THREAD_PARAM = "fixes_thread";
   let accountMenu = false; // the docked pill's menu panel
   let menuQuery = "";
   let menuIndex = 0;
+  let themeMenu = false; // the Appearance dropdown inside the Toolbar menu
   // Share view inside the menu panel.
   type Access = {
     members: { id: string; name: string; email: string; avatarUrl: string | null; role: "owner" | "member" }[];
     invites: { id: string; email: string; expiresAt: string; canRevoke: boolean }[];
     join?: { enabled: boolean; token?: string; canManage: boolean }; // anyone with the link can join
   };
-  let menuView: "actions" | "share" = "actions";
-  let prioFor: string | null = null; // "new" or a thread id whose priority menu is open
+  let menuView: "actions" | "share" | "settings" = "actions";
+  let prefs: Prefs = { shortcuts: true, showPins: true, showResolved: false, inboxFilter: "open" };
   let access: Access | null = null;
   let shareResult: { ok: boolean; text: string; link?: string } | null = null;
   const JOIN_KEY = `fb_join:${KEY}`; // join-link token waiting for sign-in
@@ -286,8 +286,6 @@ const THREAD_PARAM = "fixes_thread";
   const findThread = (id: string | null) => (id ? all.find((t) => t.id === id) ?? null : null);
   const canDelete = (authorId: string | null) => !!me && (authorId === me.id || me.role === "owner");
 
-  // The Fixes dashboard, opened in a new tab.
-  const dashUrl = (path = "") => (project?.id ? `${API}/projects/${encodeURIComponent(project.id)}${path}` : API);
   const openTab = (url: string) => window.open(url, "_blank", "noopener");
 
   function setHidden(hide: boolean) {
@@ -297,7 +295,7 @@ const THREAD_PARAM = "fixes_thread";
       accountMenu = commenting = inspecting = inbox = false;
       inspected = null;
       draft = null;
-      activeId = prioFor = null;
+      activeId = null;
       highlight.style.display = hlLabel.style.display = "none";
     }
     flash(hide ? "Toolbar hidden. Press Ctrl + . to bring it back." : "Toolbar is back", hide ? 4000 : 1800);
@@ -374,6 +372,7 @@ const THREAD_PARAM = "fixes_thread";
       if (me && wasSignedOut) {
         loadSeen();
         loadMembers();
+        if (me.prefs) applyPrefs(me.prefs);
       }
       openFromUrl();
       inviteLanding();
@@ -660,84 +659,42 @@ const THREAD_PARAM = "fixes_thread";
     };
   }
 
-  // ---------- drag any panel (menu, unread preview, inbox, inspector) by its header ----------
+  // ---------- panels (menu, unread preview, inbox, inspector) are part of the pill ----------
+  // Grabbing a panel's header drags the whole toolbar, panel included, as one piece.
   const PANELS: Record<string, { panel: string; handle: string }> = {
     menu: { panel: ".cmd", handle: ".cmd-head" },
     peek: { panel: ".peek", handle: ".peek-head" },
     inbox: { panel: ".inbox", handle: ".inbox-head" },
     inspector: { panel: ".inspector", handle: ".ins-head, .ins-el" },
   };
-  const panelPos: Record<string, { left: number; top: number; h?: number }> = {}; // forgotten when the panel closes
-  const panelKeep: Record<string, { top: number; h: number }> = {}; // open panel's top/size, so re-renders don't jump
-  let panelDrag: { key: string; el: HTMLElement; sx: number; sy: number; dx: number; dy: number; moved: boolean } | null = null;
+  const panelKeep: Record<string, { top: number; h: number; left: boolean }> = {}; // open panel's top/size/side, so re-renders don't jump
 
   function onPanelDown(e: PointerEvent) {
     if (e.button !== 0) return;
     const t = e.composedPath()[0] as Element;
     if (!t?.closest || t.closest("button, input, textarea, a, select")) return;
-    for (const [key, { panel, handle }] of Object.entries(PANELS)) {
-      if (!t.closest(handle)) continue;
-      const el = t.closest<HTMLElement>(panel);
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      panelDrag = { key, el, sx: e.clientX, sy: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
-      e.stopPropagation(); // don't also drag the pill (menu/preview live inside it)
+    for (const { panel, handle } of Object.values(PANELS)) {
+      if (!t.closest(handle) || !t.closest(panel)) continue;
+      startDrag(e);
+      e.stopPropagation(); // the pill's own pointerdown would ignore a press inside a panel
       return;
     }
   }
-  function pinPanel(el: HTMLElement, left: number, top: number, h?: number) {
-    const r = el.getBoundingClientRect();
-    Object.assign(el.style, {
-      position: "fixed",
-      transform: "none",
-      right: "auto",
-      bottom: "auto",
-      left: `${clamp(left, 8, innerWidth - r.width - 8)}px`,
-      top: `${clamp(top, 8, innerHeight - 60)}px`,
-      ...(h ? { height: `${Math.min(h, innerHeight - 16)}px` } : {}),
-    });
-  }
-  function onPanelMove(e: PointerEvent) {
-    const d = panelDrag;
-    if (!d) return;
-    if (!d.moved) {
-      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return;
-      d.moved = true;
-      d.el.classList.add("dragging");
-    }
-    e.preventDefault();
-    const h = d.key === "inbox" ? d.el.getBoundingClientRect().height : undefined; // the inbox normally stretches top-to-bottom
-    pinPanel(d.el, e.clientX - d.dx, e.clientY - d.dy, h);
-  }
-  function onPanelUp() {
-    const d = panelDrag;
-    panelDrag = null;
-    if (!d?.moved) return;
-    pinDragged = true; // swallow the click that ends the drag
-    setTimeout(() => (pinDragged = false), 0);
-    d.el.classList.remove("dragging");
-    panelPos[d.key] = { left: parseFloat(d.el.style.left), top: parseFloat(d.el.style.top), h: parseFloat(d.el.style.height) || undefined };
-    // Grabbing the header takes focus away; give the menu its search box back so typing keeps working.
-    if (d.key === "menu") autofocusKey = "menu";
-    render();
-  }
-  /** Re-apply dropped positions after each render; forget panels that have closed. */
+  /** Forget the kept top/size of panels that have closed. */
   function placePanels() {
     for (const [key, { panel }] of Object.entries(PANELS)) {
-      const el = root.querySelector<HTMLElement>(panel);
-      if (!el) {
-        delete panelPos[key];
-        delete panelKeep[key];
-        continue;
-      }
-      const pos = panelPos[key];
-      if (pos && !(panelDrag?.moved && panelDrag.el === el)) pinPanel(el, pos.left, pos.top, pos.h);
+      if (!root.querySelector(panel)) delete panelKeep[key];
     }
   }
 
   // ---------- movable toolbar ----------
   let toolbarEl: HTMLElement | null = null;
-  let drag: { sx: number; sy: number; left: number; top: number; w: number; h: number; moved: boolean } | null = null;
+  // l/r/t/b: how far the toolbar plus its open panel reach past the pill's own box, so the pair stays on screen.
+  // po: the open panel's top relative to the pill's top, so the panel moves with it.
+  let drag: {
+    sx: number; sy: number; left: number; top: number; w: number; h: number; moved: boolean;
+    l: number; r: number; t: number; b: number; po: number | null;
+  } | null = null;
   let suppressClick = false;
   const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), Math.max(min, max));
 
@@ -756,17 +713,18 @@ const THREAD_PARAM = "fixes_thread";
     }
     // Panels open towards the middle of the screen, and stay inside the viewport vertically.
     const b = el.getBoundingClientRect();
-    el.classList.toggle("left", b.left + b.width / 2 < innerWidth / 2);
     const cmd = el.querySelector<HTMLElement>(":scope > :is(.cmd, .peek, .inbox, .inspector):not(.leave)");
     const key = cmd && (cmd.classList.contains("cmd") ? "menu" : cmd.classList.contains("peek") ? "peek" : cmd.classList.contains("inbox") ? "inbox" : "inspector");
-    if (cmd && key && !panelPos[key]) {
-      // While a panel stays open (switching inbox tabs, filtering the menu) it keeps its top edge and
-      // never shrinks below the size it opened at, so nothing jumps around.
-      const keep = cmd.classList.contains("enter") ? undefined : panelKeep[key];
+    // While a panel stays open (switching inbox tabs, filtering the menu, dragging) it keeps its side, its
+    // top edge relative to the pill, and never shrinks below the size it opened at, so nothing jumps around.
+    const keep = cmd && key && !cmd.classList.contains("enter") ? panelKeep[key] : undefined;
+    el.classList.toggle("left", keep ? keep.left : b.left + b.width / 2 < innerWidth / 2);
+    if (cmd && key) {
       if (keep) cmd.style.minHeight = `${keep.h}px`;
       const ph = cmd.offsetHeight;
-      const top = clamp(keep ? keep.top : b.top + b.height / 2 - ph / 2, 12, innerHeight - ph - 12);
-      panelKeep[key] = { top, h: Math.max(keep?.h ?? 0, ph) };
+      const want = drag?.moved && drag.po !== null ? b.top + drag.po : keep ? keep.top : b.top + b.height / 2 - ph / 2;
+      const top = clamp(want, 12, innerHeight - ph - 12);
+      panelKeep[key] = { top, h: Math.max(keep?.h ?? 0, ph), left: el.classList.contains("left") };
       cmd.style.top = `${Math.round(top - b.top)}px`;
       cmd.style.setProperty("--pt", `${Math.round(b.top - top)}px`);
       cmd.style.setProperty("--pb", `${Math.round(top + ph - b.bottom)}px`);
@@ -786,9 +744,21 @@ const THREAD_PARAM = "fixes_thread";
 
   function onDragStart(e: PointerEvent) {
     if (e.button !== 0 || !toolbarEl) return;
-    if ((e.composedPath()[0] as Element)?.closest?.(".menu, .cmd, .peek")) return;
+    if ((e.composedPath()[0] as Element)?.closest?.(".menu, .cmd, .peek, .inbox, .inspector")) return;
+    startDrag(e);
+  }
+  function startDrag(e: PointerEvent) {
+    if (!toolbarEl) return;
     const r = toolbarEl.getBoundingClientRect();
-    drag = { sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height, moved: false };
+    const p = toolbarEl.querySelector<HTMLElement>(":scope > :is(.cmd, .peek, .inbox, .inspector):not(.leave)")?.getBoundingClientRect();
+    drag = {
+      sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height, moved: false,
+      l: p ? Math.max(0, r.left - p.left) : 0,
+      r: p ? Math.max(0, p.right - r.right) : 0,
+      t: p ? Math.max(0, r.top - p.top) : 0,
+      b: p ? Math.max(0, p.bottom - r.bottom) : 0,
+      po: p ? p.top - r.top : null,
+    };
   }
   function onDragMove(e: PointerEvent) {
     if (!drag || !toolbarEl) return;
@@ -801,8 +771,8 @@ const THREAD_PARAM = "fixes_thread";
     }
     e.preventDefault();
     pos = toPos(
-      clamp(drag.left + dx, EDGE, innerWidth - drag.w - EDGE),
-      clamp(drag.top + dy, EDGE, innerHeight - drag.h - EDGE),
+      clamp(drag.left + dx, EDGE + drag.l, innerWidth - drag.w - drag.r - EDGE),
+      clamp(drag.top + dy, EDGE + drag.t, innerHeight - drag.h - drag.b - EDGE),
       drag.w,
       drag.h,
     );
@@ -817,6 +787,11 @@ const THREAD_PARAM = "fixes_thread";
     store.set(POS_KEY, JSON.stringify(pos));
     suppressClick = true;
     setTimeout(() => (suppressClick = false), 0);
+    // Grabbing the menu's header takes focus away; give its search box back so typing keeps working.
+    if (accountMenu) {
+      autofocusKey = "menu";
+      render();
+    }
   }
   function resetPos() {
     pos = null;
@@ -876,11 +851,11 @@ const THREAD_PARAM = "fixes_thread";
   const editable = (el: EventTarget | null) =>
     el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 
+  // The page element under the cursor, skipping the widget. (Hiding the widget to look underneath it
+  // restarted every running CSS animation on each mouse move, so the open panel kept re-animating.)
   function targetAt(x: number, y: number): Element | null {
-    host.style.display = "none";
-    const el = document.elementFromPoint(x, y);
-    host.style.display = "";
-    return el;
+    for (const el of document.elementsFromPoint(x, y)) if (el !== host && !host.contains(el)) return el;
+    return null;
   }
 
   const looksGenerated = (s: string) => /\d{3,}|[a-f0-9]{8,}|^css-|^sc-|^_|__/.test(s);
@@ -903,7 +878,7 @@ const THREAD_PARAM = "fixes_thread";
   function onMove(e: MouseEvent) {
     if ((!commenting && !inspecting) || draft) return;
     // Not while dragging something, and not over the widget itself (targetAt briefly hides it).
-    if (panelDrag || boxDrag || pinDrag || drag || ownEvent(e)) return;
+    if (boxDrag || pinDrag || drag || ownEvent(e)) return;
     const el = targetAt(e.clientX, e.clientY);
     if (!el || el === document.documentElement || el === document.body) {
       highlight.style.display = hlLabel.style.display = "none";
@@ -962,9 +937,9 @@ const THREAD_PARAM = "fixes_thread";
       return;
     }
     if (ownEvent(e)) return;
-    if (accountMenu || reactFor || prioFor) {
+    if (accountMenu || reactFor) {
       accountMenu = false;
-      reactFor = prioFor = null;
+      reactFor = null;
       render();
     }
     if (inspecting) {
@@ -1027,12 +1002,11 @@ const THREAD_PARAM = "fixes_thread";
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (prioFor) prioFor = null;
-      else if (inboxMenu) inboxMenu = false;
+      if (inboxMenu) inboxMenu = false;
       else if (inbox && inboxSearch !== null) inboxSearch = null;
       else if (mention) mention = null;
       else if (reactFor) reactFor = null;
-      else if (accountMenu && menuView === "share") {
+      else if (accountMenu && menuView !== "actions") {
         menuView = "actions";
         autofocusKey = "menu";
       } else if (accountMenu) accountMenu = false;
@@ -1054,7 +1028,7 @@ const THREAD_PARAM = "fixes_thread";
     if (tbHidden) return;
     // Shortcuts work everywhere except while typing. (Check the real target: events from
     // inside the widget's shadow root are retargeted to its host element.)
-    if (editable(e.composedPath()[0] ?? e.target) || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+    if (!prefs.shortcuts || editable(e.composedPath()[0] ?? e.target) || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
     const k = e.key.toLowerCase();
     if (k === "c") {
       e.preventDefault();
@@ -1099,6 +1073,7 @@ const THREAD_PARAM = "fixes_thread";
   function toggleCommenting() {
     if (!me) {
       accountMenu = !accountMenu;
+      themeMenu = false;
       menuView = "actions";
       inbox = inspecting = false;
       inspected = null;
@@ -1165,7 +1140,6 @@ const THREAD_PARAM = "fixes_thread";
           pageY: d.pageY,
           body,
           screenshot,
-          priority: d.priority ?? 2,
           meta: {
             viewport: { w: innerWidth, h: innerHeight },
             scroll: { x: scrollX, y: scrollY },
@@ -1292,77 +1266,6 @@ const THREAD_PARAM = "fixes_thread";
   const copyLink = (t: Thread) => copyText(threadLink(t), `link:${t.id}`, "Link");
   // The comment's page in a new tab, with the widget opening this thread there.
   const openThreadTab = (t: Thread) => openTab(threadLink(t));
-
-  // ---------- priority (P0–P3) ----------
-  const PRIORITIES = [
-    { n: 0, name: "Urgent" },
-    { n: 1, name: "High" },
-    { n: 2, name: "Normal" },
-    { n: 3, name: "Low" },
-  ];
-  const prio = (t: { priority?: number }) => (typeof t.priority === "number" ? t.priority : 2);
-  const prioChip = (n: number, extra = "") => h("span", { className: `prio p${n} ${extra}` }, `P${n}`);
-
-  /** "P2 ▾" button + menu. `key` is "new" for the composer or the thread id. */
-  function prioPicker(key: string, current: number, onPick: (n: number) => void) {
-    const wrap = h("div", { className: "prio-pick" });
-    wrap.append(
-      h(
-        "button",
-        {
-          className: `prio-btn p${current}`,
-          title: `Priority: P${current} ${PRIORITIES[current].name} (click to change)`,
-          "aria-haspopup": "menu",
-          "aria-expanded": prioFor === key ? "true" : "false",
-          onclick: (e: Event) => {
-            e.stopPropagation();
-            prioFor = prioFor === key ? null : key;
-            render();
-          },
-        },
-        `P${current}`,
-      ),
-    );
-    if (prioFor === key)
-      wrap.append(
-        h(
-          "div",
-          { className: "prio-menu", role: "menu" },
-          ...PRIORITIES.map((p) =>
-            h(
-              "button",
-              {
-                className: `mi ${p.n === current ? "sel" : ""}`,
-                role: "menuitemradio",
-                "aria-checked": p.n === current ? "true" : "false",
-                onclick: (e: Event) => {
-                  e.stopPropagation();
-                  prioFor = null;
-                  onPick(p.n);
-                },
-              },
-              prioChip(p.n),
-              p.name,
-              p.n === current && h("span", { className: "kbd-check" }, icon("check")),
-            ),
-          ),
-        ),
-      );
-    return wrap;
-  }
-
-  const setPriority = (t: Thread, n: number) => {
-    const before = prio(t);
-    if (n === before) return render();
-    t.priority = n; // optimistic
-    render();
-    api(`/api/widget/comments/${t.id}`, { method: "PATCH", body: JSON.stringify({ key: KEY, priority: n }) })
-      .then(() => flash(`${label(t)} set to P${n}`))
-      .catch((e) => {
-        t.priority = before;
-        flash((e as Error).message);
-      });
-  };
 
   // ---------- rich text: **bold**, `code`, links, @mentions ----------
   function formatText(body: string): DocumentFragment {
@@ -1533,7 +1436,6 @@ const THREAD_PARAM = "fixes_thread";
       h(
         "div",
         { className: "c-tools" },
-        prioPicker("new", d.priority ?? 2, (n) => ((d.priority = n), render())),
         members.length > 0 && iconBtn("at", "Mention someone", mentionBtn),
         iconBtn(
           "camera",
@@ -1645,7 +1547,6 @@ const THREAD_PARAM = "fixes_thread";
           "div",
           { className: "title" },
           h("span", { className: "mono" }, label(t)),
-          prioPicker(t.id, prio(t), (n) => setPriority(t, n)),
           t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
         ),
         iconBtn("external", "Open in new tab", () => openThreadTab(t)),
@@ -1700,7 +1601,7 @@ const THREAD_PARAM = "fixes_thread";
     const list = source
       .filter(byStatus)
       .filter(matches)
-      .sort((a, b) => (inboxSort === "priority" ? prio(a) - prio(b) : 0) || newest(a, b));
+      .sort(newest);
     const unread = source.filter(isUnread);
     const reset = () => ((listToTop = true), render());
 
@@ -1751,15 +1652,11 @@ const THREAD_PARAM = "fixes_thread";
       inboxMenu &&
         h(
           "div",
-          { className: "prio-menu inbox-menu", role: "menu" },
+          { className: "inbox-menu", role: "menu" },
           h("div", { className: "menu-title" }, "Show"),
           opt(inboxFilter === "open", "Open", () => (inboxFilter = "open")),
           opt(inboxFilter === "resolved", "Resolved", () => (inboxFilter = "resolved")),
           opt(inboxFilter === "all", "All comments", () => (inboxFilter = "all")),
-          h("div", { className: "menu-sep" }),
-          h("div", { className: "menu-title" }, "Sort by"),
-          opt(inboxSort === "newest", "Latest activity", () => (inboxSort = "newest")),
-          opt(inboxSort === "priority", "Priority (P0 first)", () => (inboxSort = "priority")),
         ),
     );
 
@@ -1793,7 +1690,7 @@ const THREAD_PARAM = "fixes_thread";
       const item = h(
         "button",
         {
-          className: `item v2 p${prio(t)} ${u ? "unread" : ""} ${activeId === t.id ? "active" : ""} ${t.status === "resolved" ? "is-resolved" : ""}`,
+          className: `item v2 ${u ? "unread" : ""} ${activeId === t.id ? "active" : ""} ${t.status === "resolved" ? "is-resolved" : ""}`,
           // Ctrl/Cmd-click or middle-click opens the comment in a new tab, like a link.
           onclick: (e: MouseEvent) => (e.ctrlKey || e.metaKey ? openThreadTab(t) : focusThread(t)),
           // (on mousedown: the list can re-render before a middle-button click event arrives)
@@ -1821,7 +1718,6 @@ const THREAD_PARAM = "fixes_thread";
           h(
             "div",
             { className: "item-meta" },
-            prioChip(prio(t)),
             h("span", { className: "mono" }, label(t)),
             t.replies.length > 0 && h("span", { className: "replies" }, icon("comment"), String(t.replies.length)),
             t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
@@ -1851,7 +1747,6 @@ const THREAD_PARAM = "fixes_thread";
     return h(
       "div",
       { "data-fx": "inbox", className: `inbox v2${enter("inbox")}`, role: "dialog", "aria-label": "Comments" },
-      closeBtn("Close (Esc)", () => ((inbox = false), (inboxSearch = null), (inboxMenu = false), render())),
       h(
         "div",
         { className: "inbox-head v2" },
@@ -1870,24 +1765,189 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   // ---------- docked pill + menu ----------
-  type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; danger?: boolean; ext?: boolean; run: () => void };
+  type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; value?: string; danger?: boolean; ext?: boolean; run: () => void };
 
   const hideItem = (): MenuItem => ({ id: "hide", label: "Hide toolbar", icon: "eyeOff", kbd: "Ctrl .", run: () => setHidden(true) });
 
-  // Cycles Auto → Light → Dark; the menu stays open so the change is visible straight away.
+  const THEMES: [Theme, string, IconName][] = [
+    ["auto", "Auto", "monitor"],
+    ["light", "Light", "sun"],
+    ["dark", "Dark", "moon"],
+  ];
+  function setTheme(next: Theme) {
+    themeMenu = false;
+    if (me) return savePrefs({ theme: next === "auto" ? "system" : next }); // synced to the account
+    theme = next;
+    store.set(THEME_KEY, theme === "auto" ? null : theme);
+    applyTheme();
+    render();
+  }
+  // Opens a small Auto / Light / Dark dropdown; the menu stays open so the change is visible straight away.
   function themeItem(): MenuItem {
-    const name = { auto: "Auto", light: "Light", dark: "Dark" }[theme];
-    return {
-      id: "theme",
-      label: `Appearance: ${name}`,
-      icon: theme === "light" ? "sun" : theme === "dark" ? "moon" : "monitor",
-      run: () => {
-        theme = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto";
-        store.set(THEME_KEY, theme === "auto" ? null : theme);
-        applyTheme();
-        render();
-      },
-    };
+    const [, name, ic] = THEMES.find(([t]) => t === theme)!;
+    return { id: "theme", label: "Appearance", value: name, icon: ic, run: () => ((themeMenu = !themeMenu), render()) };
+  }
+  /** The Appearance item's trailing value + chevron, and its dropdown when open. */
+  const themeValue = (i: MenuItem) =>
+    i.value !== undefined && h("span", { className: `cmd-value ${themeMenu ? "open" : ""}` }, i.value, icon("chevronDown"));
+  const themeDropdown = (i: MenuItem) =>
+    i.id === "theme" &&
+    themeMenu &&
+    h(
+      "div",
+      { className: "cmd-dd", role: "listbox", "aria-label": "Appearance" },
+      ...THEMES.map(([t, text, ic]) =>
+        h(
+          "button",
+          { className: `cmd-dd-opt ${t === theme ? "on" : ""}`, role: "option", "aria-selected": t === theme ? "true" : "false", onclick: () => setTheme(t) },
+          icon(ic),
+          h("span", { className: "label" }, text),
+          t === theme && icon("check"),
+        ),
+      ),
+    );
+
+  // ---------- settings (synced to the account) ----------
+  const toWidgetTheme = (t: Prefs["theme"]): Theme => (t === "light" || t === "dark" ? t : "auto");
+
+  /** Use the account's settings: on sign-in / first load, and after each save. */
+  function applyPrefs(p: Prefs) {
+    prefs = p;
+    showPins = p.showPins;
+    showResolvedPins = p.showResolved;
+    inboxFilter = p.inboxFilter;
+    if (p.theme) {
+      theme = toWidgetTheme(p.theme);
+      store.set(THEME_KEY, theme === "auto" ? null : theme);
+      applyTheme();
+    }
+  }
+
+  /** Change settings now and save them to the account (the dashboard shows the same values). */
+  function savePrefs(patch: Partial<Prefs>) {
+    applyPrefs({ ...prefs, ...patch });
+    render();
+    run("prefs", async () => {
+      const res = await api<{ prefs: Prefs }>("/api/widget/prefs", { method: "PATCH", body: JSON.stringify({ key: KEY, prefs: patch }) });
+      prefs = res.prefs;
+    });
+  }
+
+  function openSettings() {
+    accountMenu = true;
+    menuView = "settings";
+    inbox = inspecting = false;
+    inspected = null;
+    render();
+  }
+
+  function settingsView(): Child[] {
+    const back = () => ((menuView = "actions"), (autofocusKey = "menu"), render());
+    const sw = (on: boolean, label: string, onChange: (v: boolean) => void) =>
+      h(
+        "button",
+        { className: `switch ${on ? "on" : ""}`, role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, onclick: () => onChange(!on) },
+        h("span", { className: "knob" }),
+      );
+    const seg = <T extends string>(value: T, opts: [T, string, IconName?][], label: string, onPick: (v: T) => void) =>
+      h(
+        "div",
+        { className: "seg", role: "radiogroup", "aria-label": label },
+        ...opts.map(([v, text, ic]) =>
+          h(
+            "button",
+            { className: `seg-opt ${v === value ? "on" : ""}`, role: "radio", "aria-checked": v === value ? "true" : "false", onclick: () => v !== value && onPick(v) },
+            ic && icon(ic),
+            text,
+          ),
+        ),
+      );
+    const row = (label: string, desc: string, control: Node) =>
+      h("div", { className: "set-row" }, h("div", { className: "grow" }, h("b", {}, label), desc && h("span", {}, desc)), control);
+
+    return [
+      h(
+        "div",
+        { className: "cmd-head share-head" },
+        h("button", { className: "icon-btn", title: "Back (Esc)", "aria-label": "Back", onclick: back }, icon("back")),
+        h("div", { className: "share-title" }, h("b", {}, "Settings"), h("span", {}, "Synced to your Fixes account")),
+      ),
+      h(
+        "div",
+        { className: "cmd-body share-body set-body" },
+        h("div", { className: "share-sec first" }, h("span", {}, "Appearance")),
+        h(
+          "div",
+          { className: "set-card" },
+          h(
+            "div",
+            { className: "set-row stack-row" },
+            h("div", { className: "grow" }, h("b", {}, "Theme"), h("span", {}, "Also used by the dashboard")),
+            seg<Theme>(
+              theme,
+              [
+                ["auto", "Auto", "monitor"],
+                ["light", "Light", "sun"],
+                ["dark", "Dark", "moon"],
+              ],
+              "Theme",
+              (t) => savePrefs({ theme: t === "auto" ? "system" : t }),
+            ),
+          ),
+        ),
+        h("div", { className: "share-sec" }, h("span", {}, "Comments")),
+        h(
+          "div",
+          { className: "set-card" },
+          row("Show comments on page", "Pins where each comment was left", sw(prefs.showPins, "Show comments on page", (v) => savePrefs({ showPins: v }))),
+          row("Show resolved comments", "Keep resolved pins visible", sw(prefs.showResolved, "Show resolved comments", (v) => savePrefs({ showResolved: v }))),
+          h(
+            "div",
+            { className: "set-row stack-row" },
+            h("div", { className: "grow" }, h("b", {}, "Comment list opens on"), h("span", {}, "What the Comments panel shows first")),
+            seg<Prefs["inboxFilter"]>(
+              prefs.inboxFilter,
+              [
+                ["open", "Open"],
+                ["resolved", "Resolved"],
+                ["all", "All"],
+              ],
+              "Comment list opens on",
+              (v) => savePrefs({ inboxFilter: v }),
+            ),
+          ),
+        ),
+        h("div", { className: "share-sec" }, h("span", {}, "Keyboard")),
+        h(
+          "div",
+          { className: "set-card" },
+          row("Keyboard shortcuts", "C, I, X and H. Esc and Ctrl + . always work", sw(prefs.shortcuts, "Keyboard shortcuts", (v) => savePrefs({ shortcuts: v }))),
+        ),
+        h("div", { className: "share-sec" }, h("span", {}, "Toolbar")),
+        h(
+          "div",
+          { className: "set-card" },
+          row(
+            "Position",
+            pos ? "Moved by you" : "Centred at the bottom",
+            h("button", { className: "set-btn", disabled: !pos, onclick: () => (resetPos(), render()) }, "Reset"),
+          ),
+          row("Hide toolbar", "Bring it back with Ctrl + .", h("button", { className: "set-btn", onclick: () => setHidden(true) }, "Hide")),
+        ),
+        errors.prefs && h("div", { className: "share-msg bad" }, errors.prefs),
+      ),
+      h(
+        "div",
+        { className: "share-foot" },
+        h(
+          "button",
+          { className: "share-copy", title: "Profile, notifications and workspace", onclick: () => openTab(`${API}/settings/preferences`) },
+          icon("external"),
+          "All settings",
+        ),
+        h("button", { className: "share-done", onclick: () => ((accountMenu = false), (menuView = "actions"), render()) }, "Done"),
+      ),
+    ];
   }
 
   function menuGroups(): { title: string; items: MenuItem[] }[] {
@@ -1907,7 +1967,7 @@ const THREAD_PARAM = "fixes_thread";
           { id: "share", label: "Share access", icon: "userPlus", run: openShare },
           {
             id: "inbox",
-            label: "Inbox",
+            label: "View comments",
             icon: "inbox",
             kbd: "I",
             badge: unread ? (unread > 99 ? "99+" : String(unread)) : undefined,
@@ -1928,7 +1988,7 @@ const THREAD_PARAM = "fixes_thread";
           ...tools,
           themeItem(),
           hideItem(),
-          { id: "dashboard", label: "Open in Fixes dashboard", icon: "external", ext: true, run: () => (close(), render(), openTab(dashUrl())) },
+          { id: "settings", label: "Settings", icon: "settings", run: openSettings },
         ],
       },
       { title: "Account", items: [{ id: "signout", label: "Sign out", icon: "logout", danger: true, run: () => (close(), signOut()) }] },
@@ -2115,7 +2175,20 @@ const THREAD_PARAM = "fixes_thread";
             : h("p", { className: "share-hint" }, "They sign in with Google using this address, then can comment on any page."),
 
         h("div", { className: "share-sec" }, h("span", {}, "People with access"), access && h("span", { className: "share-n" }, String(people))),
-        !access && h("div", { className: "cmd-empty" }, "Loading…"),
+        !access &&
+          h(
+            "div",
+            { className: "share-people", "aria-busy": "true", "aria-label": "Loading people with access" },
+            ...[62, 48, 56].map((w) =>
+              h(
+                "div",
+                { className: "share-person sk-row", "aria-hidden": "true" },
+                h("span", { className: "sk sk-av" }),
+                h("div", { className: "grow" }, h("span", { className: "sk sk-line", style: `width:${w}%` }), h("span", { className: "sk sk-line sm", style: `width:${w + 18}%` })),
+                h("span", { className: "sk sk-role" }),
+              ),
+            ),
+          ),
         access &&
           h(
             "div",
@@ -2172,7 +2245,6 @@ const THREAD_PARAM = "fixes_thread";
       { id: "inspect", label: "Inspect CSS", icon: "inspect", kbd: "X", run: () => ((accountMenu = false), toggleInspect()) },
       themeItem(),
       hideItem(),
-      { id: "about", label: "About Fixes", icon: "info", ext: true, run: () => openTab(API) },
     ];
     const feats: [IconName, string][] = [
       ["comment", "Comments"],
@@ -2186,7 +2258,6 @@ const THREAD_PARAM = "fixes_thread";
     return h(
       "div",
       { "data-fx": "menu", className: `cmd dk welcome${enter("menu")}`, role: "dialog", "aria-label": "Fixes" },
-      closeBtn("Close (Esc)", () => ((accountMenu = false), (menuView = "actions"), render())),
       h(
         "div",
         { className: "wl-hero" },
@@ -2214,13 +2285,14 @@ const THREAD_PARAM = "fixes_thread";
         ...items.map((i) =>
           h(
             "button",
-            { className: "cmd-item", onclick: i.run },
+            { className: "cmd-item", onclick: i.run, ...(i.value !== undefined ? { "aria-haspopup": "listbox", "aria-expanded": themeMenu ? "true" : "false" } : {}) },
             icon(i.icon),
             h("span", { className: "label" }, i.label),
+            themeValue(i),
             kbdCaps(i.kbd),
             i.ext && h("span", { className: "ext" }, icon("external")),
           ),
-        ),
+        ).flatMap((b, j) => [b, themeDropdown(items[j]) || ""]),
       ),
     );
   }
@@ -2252,33 +2324,44 @@ const THREAD_PARAM = "fixes_thread";
       }
     });
 
+    // Which site you're on: a lettered tile with a live dot, the name, and where on the site you are.
+    const siteName = project?.name ?? "Fixes";
+    const tileHue = [...siteName].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7);
+    const path = pathOf(location.href);
+    const extra = members.length - 3;
     const status = h(
       "div",
-      { className: "cmd-status" },
-      h("span", { className: `live ${me ? "" : "off"}` }),
+      { className: "cmd-status v2" },
+      h(
+        "span",
+        { className: "site-tile", style: `--th:${tileHue}`, "aria-hidden": "true" },
+        siteName.trim().charAt(0).toUpperCase() || "F",
+        h("span", { className: "live", title: "Connected" }),
+      ),
       h(
         "div",
         { className: "meta" },
-        h("b", {}, project?.name ?? "Fixes"),
-        h("span", { className: "mono", title: location.href }, pathOf(location.href)),
+        h("b", {}, siteName),
+        h("span", { title: location.href }, h("span", { className: "host" }, location.host), path !== "/" && h("span", { className: "path" }, path)),
       ),
-      members.length > 0 &&
-        h(
-          "button",
-          { className: "stack", title: "Share access", onclick: openShare },
-          ...members.slice(0, 3).map((m) => avatar(m.name, 24, m.avatarUrl)),
-          icon("userPlus"),
-        ),
+      h(
+        "button",
+        { className: "stack v2", title: members.length ? `${members.length} with access · Share` : "Share access", "aria-label": "Share access", onclick: openShare },
+        ...members.slice(0, 3).map((m) => avatar(m.name, 22, m.avatarUrl)),
+        extra > 0 && h("span", { className: "more" }, `+${extra}`),
+        h("span", { className: "add" }, icon("userPlus")),
+      ),
     );
 
     if (menuView === "share")
-      return h("div", { "data-fx": "menu", className: `cmd dk share${enter("menu")}`, role: "dialog", "aria-label": "Share access" }, closeBtn("Close (Esc)", () => ((accountMenu = false), (menuView = "actions"), render())), ...shareView());
+      return h("div", { "data-fx": "menu", className: `cmd dk share${enter("menu")}`, role: "dialog", "aria-label": "Share access" }, ...shareView());
+    if (menuView === "settings")
+      return h("div", { "data-fx": "menu", className: `cmd dk share settings${enter("menu")}`, role: "dialog", "aria-label": "Settings" }, ...settingsView());
 
     let n = -1;
     return h(
       "div",
       { "data-fx": "menu", className: `cmd dk${enter("menu")}`, role: "dialog", "aria-label": "Fixes toolbar" },
-      closeBtn("Close (Esc)", () => ((accountMenu = false), (menuView = "actions"), render())),
       h("div", { className: "cmd-head" }, h("span", { className: "cmd-chip" }, "Fixes"), h("div", { className: "cmd-search" }, input, h("span", { className: "kbd" }, "Esc"))),
       h(
         "div",
@@ -2289,11 +2372,12 @@ const THREAD_PARAM = "fixes_thread";
             "div",
             { className: "cmd-group" },
             h("div", { className: "cmd-title" }, g.title),
-            ...g.items.map((i) => {
+            ...g.items.flatMap((i) => {
               const idx = ++n;
-              return h(
+              const btn = h(
                 "button",
                 {
+                  ...(i.value !== undefined ? { "aria-haspopup": "listbox", "aria-expanded": themeMenu ? "true" : "false" } : {}),
                   className: `cmd-item ${idx === menuIndex ? "sel" : ""} ${i.danger ? "danger" : ""}`,
                   onmouseenter: () => {
                     if (menuIndex === idx) return;
@@ -2305,9 +2389,11 @@ const THREAD_PARAM = "fixes_thread";
                 icon(i.icon),
                 h("span", { className: "label" }, i.label),
                 i.badge && h("span", { className: "count" }, i.badge),
+                themeValue(i),
                 kbdCaps(i.kbd),
                 i.ext && h("span", { className: "ext" }, icon("external")),
               );
+              return [btn, themeDropdown(i) || ""];
             }),
           ),
         ),
@@ -2392,8 +2478,18 @@ const THREAD_PARAM = "fixes_thread";
 
     const btn = (name: IconName, title: string, on: boolean, onclick: () => void, extra?: Child) =>
       h("button", { className: `tb ${on ? "on" : ""}`, title, "aria-label": title, "aria-pressed": on ? "true" : "false", onclick }, icon(name), extra);
-    const toolbarBtn = btn("menu", "Toolbar", accountMenu, () => {
+    // A pill button whose panel is open turns into that panel's close button.
+    const panelBtn = (name: IconName, title: string, panel: string, open: boolean, onclick: () => void, extra?: Child) =>
+      open
+        ? h(
+            "button",
+            { className: "tb on closer", title: `Close ${panel} (Esc)`, "aria-label": `Close ${panel}`, "aria-expanded": "true", onclick },
+            icon("x"),
+          )
+        : h("button", { className: "tb", title, "aria-label": title, "aria-expanded": "false", onclick }, icon(name), extra);
+    const toolbarBtn = panelBtn("menu", "Toolbar", menuView === "share" ? "Share access" : menuView === "settings" ? "Settings" : "Toolbar", accountMenu, () => {
       accountMenu = !accountMenu;
+      themeMenu = false;
       menuView = "actions";
       if (accountMenu) {
         inbox = false;
@@ -2409,22 +2505,23 @@ const THREAD_PARAM = "fixes_thread";
     if (!me) tb.append(toolbarBtn);
     else tb.append(
       btn("comment", commenting ? "Stop commenting (C)" : "Comment (C)", commenting, toggleCommenting),
-      me ? btn(
+      me ? panelBtn(
           "inbox",
-          unread ? `Inbox: ${unread} unread (I)` : "Inbox (I)",
+          unread ? `Comments: ${unread} unread (I)` : "Comments (I)",
+          "Comments",
           inbox,
-          () => ((inbox = !inbox), (accountMenu = false), (inspecting = false), (inspected = null), render()),
+          () => ((inbox = !inbox), (inboxSearch = null), (inboxMenu = false), (accountMenu = false), (inspecting = false), (inspected = null), render()),
           unread > 0 && h("span", { className: "ucount" }, unread > 99 ? "99+" : String(unread)),
         ) : "",
-      btn("inspect", inspecting ? "Stop inspecting (X)" : "Inspect CSS (X)", inspecting, toggleInspect),
+      panelBtn("inspect", "Inspect CSS (X)", "inspector", inspecting, toggleInspect),
       toolbarBtn,
     );
     // The open panel (menu, inbox or inspector) grows out of the pill itself: same surface, the pill's
-    // buttons stay where they are on its edge. A panel that has been dragged away floats on its own.
+    // buttons stay where they are on its edge. Dragging its header moves the pill and panel together.
     const panelKey = accountMenu ? "menu" : me && inbox ? "inbox" : inspecting ? "inspector" : null;
     if (panelKey) {
       tb.append(panelKey === "menu" ? menuPanel() : panelKey === "inbox" ? inboxPanel() : inspectorPanel());
-      if (!panelPos[panelKey]) tb.classList.add("expanded");
+      tb.classList.add("expanded");
     } else {
       const p = unreadPeek();
       if (p) tb.append(p);
@@ -2448,12 +2545,25 @@ const THREAD_PARAM = "fixes_thread";
     return { t, r, b, l, text: t === r && r === b && b === l ? `${t}px` : `${t} ${r} ${b} ${l}` };
   };
 
+  let lastInspected: Element | null = null;
+  // What each row showed last render, so switching elements only animates the values that changed.
+  let insVals = new Map<string, string>();
   function inspectorPanel() {
     const el = inspected?.isConnected ? inspected : null;
+    // Element → element: the layout stays, only changed values animate. Empty ↔ element: fade the details in.
+    const switched = !!el && !!lastInspected && el !== lastInspected;
+    const swap = el !== lastInspected && !switched ? " ins-swap" : "";
+    lastInspected = el;
+    const prevVals = insVals;
+    insVals = new Map();
+    const chg = (key: string, v: Child) => {
+      const raw = typeof v === "string" ? v : v instanceof Node ? (v.textContent ?? "") : "";
+      insVals.set(key, raw);
+      return switched && prevVals.get(key) !== raw ? " chg" : "";
+    };
     const panel = h(
       "div",
       { "data-fx": "inspector", className: `inspector dk${enter("inspector")}`, role: "dialog", "aria-label": "CSS inspector" },
-      closeBtn("Close inspector (Esc)", () => ((inspecting = false), (inspected = null), render())),
     );
     const head = h(
       "div",
@@ -2465,23 +2575,28 @@ const THREAD_PARAM = "fixes_thread";
 
     );
     if (!el) {
-      panel.append(head, h("div", { className: "ins-empty" }, h("b", {}, "Pick an element"), "Hover anything on the page, then click it to see its styles."));
+      panel.append(
+        head,
+        h("div", { className: `ins-empty${swap}` }, h("span", { className: "empty-ic" }, icon("inspect")), h("b", {}, "Pick an element"), "Hover anything on the page, then click it to see its styles."),
+      );
       return panel;
     }
     const cs = getComputedStyle(el);
     const d = describe(el);
     const color = (v: string) => h("span", { className: "sw-row" }, h("span", { className: "sw", style: `background:${v}` }), hex(v));
-    const row = (k: string, v: Child) => h("div", { className: "ins-row" }, h("span", { className: "k" }, k), h("span", { className: "v" }, v));
-    const section = (title: string, ...rows: Child[]) => h("div", { className: "ins-sec" }, h("div", { className: "ins-title" }, title), ...rows);
+    let sec = "";
+    const row = (k: string, v: Child) =>
+      h("div", { className: `ins-row${chg(`${sec}:${k}`, v)}` }, h("span", { className: "k" }, k), h("span", { className: "v" }, v));
+    // A section that wasn't there for the previous element (e.g. Typography) fades in.
+    const section = (title: string, ...rows: Child[]) =>
+      h("div", { className: `ins-sec${switched && !prevVals.has(`sec:${title}`) ? " ins-swap" : ""}` }, h("div", { className: "ins-title" }, title), ...rows);
+    const open = (title: string) => (insVals.set(`sec:${title}`, ""), (sec = title));
     const edges = (cls: string, label: string, e: { t: string; r: string; b: string; l: string }, inner: Child) =>
       h(
         "div",
         { className: `bm ${cls}` },
         h("span", { className: "lbl" }, label),
-        h("span", { className: "t" }, e.t),
-        h("span", { className: "r" }, e.r),
-        h("span", { className: "b" }, e.b),
-        h("span", { className: "l" }, e.l),
+        ...(["t", "r", "b", "l"] as const).map((s) => h("span", { className: `${s}${chg(`bm:${cls}:${s}`, e[s])}` }, e[s])),
         inner,
       );
 
@@ -2490,7 +2605,7 @@ const THREAD_PARAM = "fixes_thread";
     const pd = sides(cs, "padding");
     const r = el.getBoundingClientRect();
     const size = `${Math.round(r.width)} × ${Math.round(r.height)}`;
-    const box = edges("m", "margin", m, edges("bd", "border", b, edges("p", "padding", pd, h("div", { className: "bm c" }, size))));
+    const box = edges("m", "margin", m, edges("bd", "border", b, edges("p", "padding", pd, h("div", { className: `bm c${chg("bm:size", size)}` }, size))));
 
     const hasText = !!(el.textContent ?? "").trim();
     const isFlex = /flex|grid/.test(cs.display);
@@ -2511,12 +2626,18 @@ const THREAD_PARAM = "fixes_thread";
 
     panel.append(
       head,
-      h("div", { className: "ins-el" }, h("div", { className: "mono name", title: selectorFor(el) }, d.label), h("div", { className: "dim" }, size)),
       h(
         "div",
-        { className: "ins-body" },
-        section("Box model", box),
+        { className: `ins-el${swap}` },
+        h("div", { className: `mono name${chg("el:name", d.label)}`, title: selectorFor(el) }, d.label),
+        h("div", { className: `dim${chg("el:size", size)}` }, size),
+      ),
+      h(
+        "div",
+        { className: `ins-body${swap}` },
+        (open("Box model"), section("Box model", box)),
         hasText &&
+          open("Typography") &&
           section(
             "Typography",
             row("Font", cs.fontFamily.split(",")[0].replace(/["']/g, "")),
@@ -2526,6 +2647,7 @@ const THREAD_PARAM = "fixes_thread";
             row("Color", color(cs.color)),
             row("Align", cs.textAlign),
           ),
+        open("Fill & border") &&
         section(
           "Fill & border",
           row("Background", color(cs.backgroundColor)),
@@ -2535,6 +2657,7 @@ const THREAD_PARAM = "fixes_thread";
           cs.boxShadow !== "none" && row("Shadow", h("span", { className: "clip", title: cs.boxShadow }, cs.boxShadow)),
           cs.opacity !== "1" && row("Opacity", cs.opacity),
         ),
+        open("Layout") &&
         section(
           "Layout",
           row("Display", cs.display),
@@ -2714,12 +2837,8 @@ const THREAD_PARAM = "fixes_thread";
     if (tipFor && !tipFor.contains(e.relatedTarget as Node | null)) hideTip();
   });
   root.addEventListener("pointerdown", hideTip, true);
-  // A click anywhere else in the widget closes an open priority menu.
+  // A click anywhere else in the widget closes the Comments show/sort menu.
   root.addEventListener("click", (e) => {
-    if (prioFor && !(e.target as Element).closest?.(".prio-pick")) {
-      prioFor = null;
-      render();
-    }
     if (inboxMenu && !(e.target as Element).closest?.(".inbox-pick")) {
       inboxMenu = false;
       render();
@@ -2751,6 +2870,7 @@ const THREAD_PARAM = "fixes_thread";
     const caret = focusKey ? [active!.selectionStart, active!.selectionEnd] : null;
     const listScroll = root.querySelector(".list")?.scrollTop ?? 0;
     const bodyScroll = root.querySelector(".card-body")?.scrollTop ?? null;
+    const insScroll = root.querySelector(".inspector:not(.leave) .ins-body")?.scrollTop ?? 0;
 
     const before = collectOpenPanels();
     const stillLeaving = Array.from(root.querySelectorAll<HTMLElement>(".leave"));
@@ -2774,7 +2894,7 @@ const THREAD_PARAM = "fixes_thread";
           "button",
           {
             className: `pin ${t.status === "resolved" ? "resolved" : ""} ${activeId === t.id ? "active" : ""} ${canMove(t) ? "movable" : ""}`,
-            title: `${label(t)} · P${prio(t)} ${PRIORITIES[prio(t)].name} · ${t.authorName}: ${t.body.slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
+            title: `${label(t)} · ${t.authorName}: ${t.body.slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
             onpointerdown: (e: PointerEvent) => onPinDown(e, t, el),
             onclick: (e: Event) => {
               e.stopPropagation();
@@ -2789,7 +2909,7 @@ const THREAD_PARAM = "fixes_thread";
               render();
             },
           },
-          h("span", { className: `pin-prio p${prio(t)}` }, `P${prio(t)}`),
+          avatar(t.authorName, 26, t.authorAvatarUrl),
           isUnread(t) && h("span", { className: "dot" }),
         );
         pinEls.push({ el, c: t });
@@ -2856,6 +2976,9 @@ const THREAD_PARAM = "fixes_thread";
     listToTop = false;
     const body = root.querySelector(".card-body");
     if (body && bodyScroll !== null) body.scrollTop = bodyScroll;
+    // Picking another element keeps the details where they were scrolled to.
+    const insBody = root.querySelector(".inspector:not(.leave) .ins-body");
+    if (insBody) insBody.scrollTop = insScroll;
 
     const key = autofocusKey ?? focusKey;
     autofocusKey = null;
@@ -2871,13 +2994,28 @@ const THREAD_PARAM = "fixes_thread";
     }
   }
 
+  let hlFor: Element | null = null; // element the pinned inspect outline is on
   function reposition() {
     placeToolbar();
     placePanels();
     if (inspecting && inspected?.isConnected) {
       const r = inspected.getBoundingClientRect();
+      const from = hlFor && hlFor !== inspected && inspectHL.style.display !== "none" ? inspectHL.getBoundingClientRect() : null;
+      hlFor = inspected;
       Object.assign(inspectHL.style, { display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
-    } else inspectHL.style.display = "none";
+      // A newly picked element: the outline glides over from the previous one. (Scrolling stays instant.)
+      if (from && !reducedMotion())
+        inspectHL.animate(
+          [
+            { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` },
+            { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` },
+          ],
+          { duration: 200, easing: "cubic-bezier(.2,.9,.25,1)" },
+        );
+    } else {
+      inspectHL.style.display = "none";
+      hlFor = null;
+    }
     if (cardEl && !toolbarEl?.isConnected) toolbarEl = null;
     for (const { el, c } of pinEls) {
       if (pinDrag?.moved && pinDrag.el === el) continue;
@@ -2926,8 +3064,6 @@ const THREAD_PARAM = "fixes_thread";
   addEventListener("pointermove", onBoxMove, { passive: false });
   addEventListener("pointerup", onBoxUp);
   shadow.addEventListener("pointerdown", (e) => onPanelDown(e as PointerEvent), true);
-  addEventListener("pointermove", onPanelMove, { passive: false });
-  addEventListener("pointerup", onPanelUp);
   addEventListener("pointerup", onDragEnd);
   addEventListener("pointercancel", onDragEnd);
   addEventListener("scroll", schedule, { passive: true, capture: true });

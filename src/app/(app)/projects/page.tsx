@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { hue, shortDate } from "@/lib/ui";
 import { requireUser } from "@/lib/auth";
@@ -8,9 +8,7 @@ import { Swatch } from "@/components/sidebar-nav";
 import { BoxIcon, PlusIcon } from "@/components/icons";
 import { EmptyState, PanelHeader, button } from "@/components/feedback";
 
-export default async function Projects({ searchParams }: { searchParams: Promise<{ type?: string }> }) {
-  const { type: typeParam } = await searchParams;
-  const type = isProjectType(typeParam) ? typeParam : undefined;
+export default async function Projects() {
   const user = await requireUser();
   const db = await getDb();
   const { projects, comments, projectMembers } = schema;
@@ -32,7 +30,7 @@ export default async function Projects({ searchParams }: { searchParams: Promise
     .from(projects)
     .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
     .leftJoin(comments, eq(comments.projectId, projects.id))
-    .where(type ? and(eq(projectMembers.userId, user.id), eq(projects.type, type)) : eq(projectMembers.userId, user.id))
+    .where(eq(projectMembers.userId, user.id))
     .groupBy(projects.id, projectMembers.role)
     .orderBy(desc(projects.createdAt));
 
@@ -40,41 +38,20 @@ export default async function Projects({ searchParams }: { searchParams: Promise
     <>
       <PanelHeader
         right={
-          <Link href={type ? `/projects/new?type=${type}` : "/projects/new"} className={button.primary}>
+          <Link href="/projects/new" className={button.primary}>
             <PlusIcon size={14} /> New project
           </Link>
         }
       >
-        {type ? (
-          <>
-            <Link href="/projects" className="text-[13px] text-muted-foreground hover:text-foreground">
-              Projects
-            </Link>
-            <span className="text-muted-foreground">/</span>
-            {(() => {
-              const { Icon, label } = TYPE_META[type];
-              return (
-                <h1 className="flex items-center gap-1.5 text-[13px] font-medium">
-                  <Icon size={15} className="text-muted-foreground" />
-                  {label}
-                </h1>
-              );
-            })()}
-          </>
-        ) : (
-          <>
-            <BoxIcon size={15} className="text-muted-foreground" />
-            <h1 className="text-[13px] font-medium">Projects</h1>
-          </>
-        )}
+        <BoxIcon size={15} className="text-muted-foreground" />
+        <h1 className="text-[13px] font-medium">All projects</h1>
         <span className="text-[13px] text-muted-foreground tabular-nums">{rows.length}</span>
       </PanelHeader>
 
       {rows.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-10">
-          <EmptyState title={type ? `No ${TYPE_META[type].label.toLowerCase()} projects` : "No projects"}>
-            {type ? TYPE_META[type].hint + ". " : ""}
-            <Link href={type ? `/projects/new?type=${type}` : "/projects/new"} className="font-medium text-foreground underline underline-offset-4">
+          <EmptyState title="No projects">
+            <Link href="/projects/new" className="font-medium text-foreground underline underline-offset-4">
               Create one
             </Link>
           </EmptyState>
@@ -99,7 +76,7 @@ export default async function Projects({ searchParams }: { searchParams: Promise
                     <span className="truncate font-medium">{p.name}</span>
                     {p.summary && <span className="hidden min-w-0 truncate text-muted-foreground md:inline">{p.summary}</span>}
                     <span className="font-mono text-xs text-muted-foreground">{p.prefix}</span>
-                    {!type && isProjectType(p.type) && (
+                    {isProjectType(p.type) && (
                       <span className="hidden items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground sm:inline-flex">
                         {(() => {
                           const { Icon, label } = TYPE_META[p.type];
