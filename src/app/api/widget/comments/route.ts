@@ -25,7 +25,7 @@ export function GET(req: Request) {
     return json(req, {
       comments: await widgetThreads(project.id, user.id, all ? undefined : pageUrl),
       user,
-      project: { name: project.name, prefix: project.prefix },
+      project: { id: project.id, name: project.name, prefix: project.prefix },
     });
   });
 }

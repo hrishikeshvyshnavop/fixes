@@ -2,6 +2,8 @@ import { pgTable, text, timestamp, jsonb, real, index, integer, primaryKey } fro
 
 export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
+  // "Anyone with the link can join": the secret in the join link. null = link sharing off.
+  joinToken: text("join_token"),
   name: text("name").notNull(),
   // Short identifier used in feedback ids (DEM-12). Stable across renames.
   prefix: text("prefix").notNull(),

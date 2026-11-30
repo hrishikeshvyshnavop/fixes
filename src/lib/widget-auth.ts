@@ -28,7 +28,15 @@ export async function hasGoogleAccount(): Promise<boolean> {
  * Is this user allowed to comment on the project? Members are. Someone with a pending,
  * unexpired invite for their (Google-verified) email is accepted into the project on the spot.
  */
-export async function ensureCommenter(user: User, projectId: string): Promise<boolean> {
+/** True when `token` is the project's current join link secret (link sharing on). */
+export async function joinTokenValid(projectId: string, token: string | null | undefined): Promise<boolean> {
+  if (!token || token.length < 20 || token.length > 100) return false;
+  const db = await getDb();
+  const [p] = await db.select({ t: schema.projects.joinToken }).from(schema.projects).where(eq(schema.projects.id, projectId));
+  return !!p?.t && p.t === token;
+}
+
+export async function ensureCommenter(user: User, projectId: string, joinToken?: string): Promise<boolean> {
   const db = await getDb();
   const [member] = await db
     .select({ role: schema.projectMembers.role })
@@ -48,7 +56,12 @@ export async function ensureCommenter(user: User, projectId: string): Promise<bo
       ),
     )
     .limit(1);
-  if (!invite) return false;
+  if (!invite) {
+    // Joined through an "anyone with the link" link: become a member.
+    if (!(await joinTokenValid(projectId, joinToken))) return false;
+    await db.insert(schema.projectMembers).values({ projectId, userId: user.id, role: "member" }).onConflictDoNothing();
+    return true;
+  }
   await db.insert(schema.projectMembers).values({ projectId, userId: user.id, role: invite.role }).onConflictDoNothing();
   await db.update(schema.invites).set({ acceptedAt: new Date() }).where(eq(schema.invites.id, invite.id));
   return true;

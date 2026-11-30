@@ -69,11 +69,11 @@ export function GoogleSignIn({
 }
 
 /** Final step: hand the sign-in back to the widget, then close the popup. */
-export function CompleteWidgetSignIn({ projectKey, origin, nonce }: { projectKey: string; origin: string; nonce: string }) {
+export function CompleteWidgetSignIn({ projectKey, origin, nonce, join = "" }: { projectKey: string; origin: string; nonce: string; join?: string }) {
   const [result, setResult] = useState<WidgetSignInResult | null>(null);
   useEffect(() => {
     let cancelled = false;
-    completeWidgetSignIn(projectKey, origin, nonce)
+    completeWidgetSignIn(projectKey, origin, nonce, join)
       .catch(() => ({ ok: false as const, error: "Something went wrong. Please try again." }))
       .then((r) => {
         if (cancelled) return;
@@ -83,7 +83,7 @@ export function CompleteWidgetSignIn({ projectKey, origin, nonce }: { projectKey
     return () => {
       cancelled = true;
     };
-  }, [projectKey, origin, nonce]);
+  }, [projectKey, origin, nonce, join]);
 
   if (!result) return <p>Finishing sign-in…</p>;
   if (!result.ok)

@@ -1,4 +1,5 @@
 import { and, eq, isNull } from "drizzle-orm";
+import { newToken } from "@/lib/auth";
 import { getDb, schema } from "@/db";
 import { createProjectInvite, projectAccess, sendSiteInviteEmail } from "@/lib/invites";
 import { requireWidgetUser } from "@/lib/widget-auth";
@@ -15,6 +16,8 @@ export function GET(req: Request) {
     const access = await projectAccess(project.id);
     return json(req, {
       ...access,
+      // Anyone with the link can join. Members can copy the link; only owners turn it on or off.
+      join: { enabled: !!project.joinToken, token: project.joinToken ?? undefined, canManage: user.role === "owner" },
       invites: access.invites.map((i) => ({ ...i, canRevoke: user.role === "owner" || i.invitedBy === user.id })),
     });
   });
@@ -70,5 +73,21 @@ export function DELETE(req: Request) {
     if (user.role !== "owner" && inv.invitedBy !== user.id) throw new ApiError(403, "Only project owners or the person who sent it can revoke this invite");
     await db.delete(schema.invites).where(where);
     return json(req, { ok: true });
+  });
+}
+
+// PATCH /api/widget/invites  { key, linkSharing: boolean, reset?: boolean }  — project owners
+// Turns "anyone with the link can join" on or off. `reset` issues a new link (the old one stops working).
+export function PATCH(req: Request) {
+  return handle(req, async () => {
+    const b = await req.json().catch(() => ({}));
+    const project = await projectForKey(req, b.key);
+    const user = await requireWidgetUser(req, project);
+    if (user.role !== "owner") throw new ApiError(403, "Only project owners can change link sharing");
+    if (typeof b.linkSharing !== "boolean") throw new ApiError(400, "linkSharing must be true or false");
+    const token = b.linkSharing ? (b.reset || !project.joinToken ? newToken() : project.joinToken) : null;
+    const db = await getDb();
+    await db.update(schema.projects).set({ joinToken: token }).where(eq(schema.projects.id, project.id));
+    return json(req, { join: { enabled: !!token, token: token ?? undefined, canManage: true } });
   });
 }

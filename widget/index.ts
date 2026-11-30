@@ -112,7 +112,7 @@ const THREAD_PARAM = "fixes_thread";
 
   // ---------- state ----------
   let me: Me | null = null;
-  let project: { name: string; prefix: string } | null = null;
+  let project: { id?: string; name: string; prefix: string } | null = null;
   let all: Thread[] = []; // every thread in the project (inbox); this page's are filtered from it
   let members: Member[] = [];
   let commenting = false;
@@ -121,6 +121,9 @@ const THREAD_PARAM = "fixes_thread";
   let inbox = false;
   let inboxScope: "page" | "all" = "page";
   let inboxFilter: "open" | "resolved" | "all" = "open";
+  let inboxSort: "newest" | "priority" = "newest";
+  let inboxMenu = false; // show/sort dropdown
+  let inboxSearch: string | null = null; // null = search box closed
   let activeId: string | null = null;
   let draft: Draft | null = null;
   let editing: string | null = null; // comment/reply id being edited
@@ -132,11 +135,15 @@ const THREAD_PARAM = "fixes_thread";
   type Access = {
     members: { id: string; name: string; email: string; avatarUrl: string | null; role: "owner" | "member" }[];
     invites: { id: string; email: string; expiresAt: string; canRevoke: boolean }[];
+    join?: { enabled: boolean; token?: string; canManage: boolean }; // anyone with the link can join
   };
   let menuView: "actions" | "share" = "actions";
   let prioFor: string | null = null; // "new" or a thread id whose priority menu is open
   let access: Access | null = null;
   let shareResult: { ok: boolean; text: string; link?: string } | null = null;
+  const JOIN_KEY = `fb_join:${KEY}`; // join-link token waiting for sign-in
+  const HIDDEN_KEY = `fb_hidden:${KEY}`;
+  let tbHidden = store.get(HIDDEN_KEY) === "1"; // Ctrl+. hides the whole widget
   let inspecting = false; // CSS inspector mode
   let inspected: Element | null = null; // element pinned in the inspector
   let peekHidden = ""; // latest activity time the unread preview was dismissed at
@@ -210,6 +217,8 @@ const THREAD_PARAM = "fixes_thread";
   };
   const iconBtn = (name: IconName, title: string, onclick: (e: Event) => void, cls = "") =>
     h("button", { className: `icon-btn ${cls}`, title, "aria-label": title, onclick }, icon(name));
+  /** Every panel's close button: same size, pinned to the panel's top-right corner (see .panel-x). */
+  const closeBtn = (title: string, onclick: (e: Event) => void) => iconBtn("x", title, onclick, "panel-x");
 
   const highlight = h("div", { className: "highlight" });
   const inspectHL = h("div", { className: "highlight pinned" });
@@ -276,6 +285,23 @@ const THREAD_PARAM = "fixes_thread";
   const pageThreads = () => all.filter((t) => t.pageUrl === normalisePage(location.href));
   const findThread = (id: string | null) => (id ? all.find((t) => t.id === id) ?? null : null);
   const canDelete = (authorId: string | null) => !!me && (authorId === me.id || me.role === "owner");
+
+  // The Fixes dashboard, opened in a new tab.
+  const dashUrl = (path = "") => (project?.id ? `${API}/projects/${encodeURIComponent(project.id)}${path}` : API);
+  const openTab = (url: string) => window.open(url, "_blank", "noopener");
+
+  function setHidden(hide: boolean) {
+    tbHidden = hide;
+    store.set(HIDDEN_KEY, hide ? "1" : null);
+    if (hide) {
+      accountMenu = commenting = inspecting = inbox = false;
+      inspected = null;
+      draft = null;
+      activeId = prioFor = null;
+      highlight.style.display = hlLabel.style.display = "none";
+    }
+    flash(hide ? "Toolbar hidden. Press Ctrl + . to bring it back." : "Toolbar is back", hide ? 4000 : 1800);
+  }
 
   function flash(msg: string, ms = 2600) {
     toast = msg;
@@ -372,10 +398,21 @@ const THREAD_PARAM = "fixes_thread";
   // Opened from an invite email: explain the next step once.
   function inviteLanding() {
     const u = new URL(location.href);
-    if (!u.searchParams.has("fixes_invite")) return;
+    const join = u.searchParams.get("fixes_join");
+    if (!u.searchParams.has("fixes_invite") && !join) return;
     u.searchParams.delete("fixes_invite");
+    u.searchParams.delete("fixes_join");
     history.replaceState(history.state, "", u.toString());
     lastUrl = location.href;
+    if (join && !me) {
+      // "Anyone with the link": keep the token for the sign-in popup and show the sign-in panel.
+      store.set(JOIN_KEY, join);
+      tbHidden = false;
+      store.set(HIDDEN_KEY, null);
+      accountMenu = true;
+      menuView = "actions";
+      return render(); // the sign-in panel explains the link
+    }
     flash(me ? "You have access. Press C, then click anything to comment." : "You're invited! Sign in with Google to start commenting.", 6000);
   }
 
@@ -435,7 +472,8 @@ const THREAD_PARAM = "fixes_thread";
   function signIn() {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
     const nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    const q = new URLSearchParams({ key: KEY!, origin: location.origin, nonce });
+    const join = store.get(JOIN_KEY);
+    const q = new URLSearchParams({ key: KEY!, origin: location.origin, nonce, ...(join ? { join } : {}) });
     const pw = 480;
     const ph = 640;
     const popup = window.open(
@@ -460,6 +498,8 @@ const THREAD_PARAM = "fixes_thread";
         if (res.token && res.user) {
           stopSignIn();
           store.set(TOKEN_KEY, res.token);
+          store.set(JOIN_KEY, null);
+          accountMenu = false;
           me = null; // let load() treat it as a fresh sign-in
           commenting = true;
           await load();
@@ -988,6 +1028,8 @@ const THREAD_PARAM = "fixes_thread";
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
       if (prioFor) prioFor = null;
+      else if (inboxMenu) inboxMenu = false;
+      else if (inbox && inboxSearch !== null) inboxSearch = null;
       else if (mention) mention = null;
       else if (reactFor) reactFor = null;
       else if (accountMenu && menuView === "share") {
@@ -1005,6 +1047,11 @@ const THREAD_PARAM = "fixes_thread";
       highlight.style.display = hlLabel.style.display = "none";
       return render();
     }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ".") {
+      e.preventDefault();
+      return setHidden(!tbHidden);
+    }
+    if (tbHidden) return;
     // Shortcuts work everywhere except while typing. (Check the real target: events from
     // inside the widget's shadow root are retargeted to its host element.)
     if (editable(e.composedPath()[0] ?? e.target) || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
@@ -1050,7 +1097,13 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   function toggleCommenting() {
-    if (!me) return signIn();
+    if (!me) {
+      accountMenu = !accountMenu;
+      menuView = "actions";
+      inbox = inspecting = false;
+      inspected = null;
+      return render();
+    }
     commenting = !commenting;
     inspecting = false;
     inspected = null;
@@ -1237,6 +1290,8 @@ const THREAD_PARAM = "fixes_thread";
   };
 
   const copyLink = (t: Thread) => copyText(threadLink(t), `link:${t.id}`, "Link");
+  // The comment's page in a new tab, with the widget opening this thread there.
+  const openThreadTab = (t: Thread) => openTab(threadLink(t));
 
   // ---------- priority (P0–P3) ----------
   const PRIORITIES = [
@@ -1593,6 +1648,7 @@ const THREAD_PARAM = "fixes_thread";
           prioPicker(t.id, prio(t), (n) => setPriority(t, n)),
           t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
         ),
+        iconBtn("external", "Open in new tab", () => openThreadTab(t)),
         h(
           "button",
           {
@@ -1612,8 +1668,8 @@ const THREAD_PARAM = "fixes_thread";
           render();
         }),
         copyBtn(`link:${t.id}`, "link", "Copy link", () => copyLink(t)),
-        iconBtn("x", "Close (Esc)", () => ((activeId = null), (editing = reactFor = null), render())),
       ),
+      closeBtn("Close (Esc)", () => ((activeId = null), (editing = reactFor = null), render())),
       h(
         "div",
         { className: "card-body" },
@@ -1634,81 +1690,189 @@ const THREAD_PARAM = "fixes_thread";
 
   function inboxPanel() {
     const here = normalisePage(location.href);
-    const source = inboxScope === "page" ? all.filter((t) => t.pageUrl === here) : all;
-    const list = source.filter((t) => inboxFilter === "all" || t.status === inboxFilter);
+    const inScope = (v: typeof inboxScope) => (v === "page" ? all.filter((t) => t.pageUrl === here) : all);
+    const byStatus = (t: Thread) => inboxFilter === "all" || t.status === inboxFilter;
+    const q = (inboxSearch ?? "").trim().toLowerCase();
+    const matches = (t: Thread) =>
+      !q || [t.body, t.authorName, label(t), pathOf(t.fullUrl), ...t.replies.map((r) => `${r.authorName} ${r.body}`)].some((x) => x.toLowerCase().includes(q));
+    const newest = (a: Thread, b: Thread) => (lastActivity(a).at < lastActivity(b).at ? 1 : lastActivity(a).at > lastActivity(b).at ? -1 : 0);
+    const source = inScope(inboxScope);
+    const list = source
+      .filter(byStatus)
+      .filter(matches)
+      .sort((a, b) => (inboxSort === "priority" ? prio(a) - prio(b) : 0) || newest(a, b));
     const unread = source.filter(isUnread);
-    const seg = (v: typeof inboxScope, text: string) =>
-      h("button", { className: inboxScope === v ? "on" : "", onclick: () => ((inboxScope = v), (listToTop = true), render()) }, text);
-    const chip = (v: typeof inboxFilter, text: string) =>
-      h("button", { className: `chip ${inboxFilter === v ? "on" : ""}`, onclick: () => ((inboxFilter = v), (listToTop = true), render()) }, text);
+    const reset = () => ((listToTop = true), render());
+
+    const tab = (v: typeof inboxScope, text: string) =>
+      h(
+        "button",
+        { className: `tab ${inboxScope === v ? "on" : ""}`, role: "tab", "aria-selected": inboxScope === v ? "true" : "false", onclick: () => ((inboxScope = v), reset()) },
+        text,
+        h("span", { className: "tab-n" }, String(inScope(v).filter(byStatus).length)),
+      );
+    const opt = (on: boolean, text: string, pick: () => void) =>
+      h(
+        "button",
+        {
+          className: `mi ${on ? "sel" : ""}`,
+          role: "menuitemradio",
+          "aria-checked": on ? "true" : "false",
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            pick();
+            inboxMenu = false;
+            reset();
+          },
+        },
+        text,
+        on && h("span", { className: "kbd-check" }, icon("check")),
+      );
+    const statusName = { open: "Open", resolved: "Resolved", all: "All" }[inboxFilter];
+    const filter = h(
+      "div",
+      { className: "inbox-pick" },
+      h(
+        "button",
+        {
+          className: `filter-btn ${inboxMenu ? "on" : ""}`,
+          title: "Show and sort",
+          "aria-haspopup": "menu",
+          "aria-expanded": inboxMenu ? "true" : "false",
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            inboxMenu = !inboxMenu;
+            render();
+          },
+        },
+        icon("filter"),
+        statusName,
+      ),
+      inboxMenu &&
+        h(
+          "div",
+          { className: "prio-menu inbox-menu", role: "menu" },
+          h("div", { className: "menu-title" }, "Show"),
+          opt(inboxFilter === "open", "Open", () => (inboxFilter = "open")),
+          opt(inboxFilter === "resolved", "Resolved", () => (inboxFilter = "resolved")),
+          opt(inboxFilter === "all", "All comments", () => (inboxFilter = "all")),
+          h("div", { className: "menu-sep" }),
+          h("div", { className: "menu-title" }, "Sort by"),
+          opt(inboxSort === "newest", "Latest activity", () => (inboxSort = "newest")),
+          opt(inboxSort === "priority", "Priority (P0 first)", () => (inboxSort = "priority")),
+        ),
+    );
+
+    const search = h("input", {
+      className: "inbox-search",
+      type: "search",
+      placeholder: "Search comments",
+      "aria-label": "Search comments",
+      "data-key": "inbox-search",
+      value: inboxSearch ?? "",
+    });
+    search.addEventListener("input", () => {
+      inboxSearch = search.value;
+      reset();
+    });
+
+    const head = h("div", { className: "row1" });
+    if (inboxSearch === null)
+      head.append(
+        h("h3", {}, "Comments"),
+        h("span", { className: "head-count" }, String(list.length)),
+        h("span", { className: "grow" }),
+        iconBtn("search", "Search", () => ((inboxSearch = ""), (autofocusKey = "inbox-search"), render())),
+      );
+    else head.append(h("label", { className: "search-wrap" }, icon("search"), search), iconBtn("x", "Clear search (Esc)", () => ((inboxSearch = null), reset())));
+    head.append(filter);
+
+    const row = (t: Thread) => {
+      const u = isUnread(t);
+      const last = t.replies[t.replies.length - 1];
+      const item = h(
+        "button",
+        {
+          className: `item v2 p${prio(t)} ${u ? "unread" : ""} ${activeId === t.id ? "active" : ""} ${t.status === "resolved" ? "is-resolved" : ""}`,
+          // Ctrl/Cmd-click or middle-click opens the comment in a new tab, like a link.
+          onclick: (e: MouseEvent) => (e.ctrlKey || e.metaKey ? openThreadTab(t) : focusThread(t)),
+          // (on mousedown: the list can re-render before a middle-button click event arrives)
+          onmousedown: (e: MouseEvent) => e.button === 1 && (e.preventDefault(), openThreadTab(t)),
+        },
+        avatar(t.authorName, 28, t.authorAvatarUrl),
+        h(
+          "div",
+          { className: "item-main" },
+          h(
+            "div",
+            { className: "item-top" },
+            h("b", {}, t.authorName),
+            h("span", { className: "when" }, ago(t.createdAt)),
+            u && h("span", { className: "udot", title: "Unread" }),
+          ),
+          h("div", { className: "item-body" }, plain(t.body)),
+          last &&
+            h(
+              "div",
+              { className: "item-reply" },
+              avatar(last.authorName, 16, last.authorAvatarUrl),
+              h("span", {}, h("b", {}, last.authorName.split(" ")[0]), ` ${plain(last.body)}`),
+            ),
+          h(
+            "div",
+            { className: "item-meta" },
+            prioChip(prio(t)),
+            h("span", { className: "mono" }, label(t)),
+            t.replies.length > 0 && h("span", { className: "replies" }, icon("comment"), String(t.replies.length)),
+            t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
+            inboxScope === "all" && h("span", { className: "path mono", title: t.fullUrl }, pathOf(t.fullUrl)),
+          ),
+        ),
+      );
+      return h("div", { className: "item-wrap" }, item, iconBtn("external", "Open in new tab", () => openThreadTab(t), "item-tab"));
+    };
+
+    const empty = q
+      ? h("div", { className: "empty" }, h("b", {}, "No matches"), `Nothing ${statusName.toLowerCase() === "all" ? "" : `${statusName.toLowerCase()} `}matches “${inboxSearch!.trim()}”.`)
+      : h(
+          "div",
+          { className: "empty" },
+          h("span", { className: "empty-ic" }, icon(inboxFilter === "resolved" ? "checkCircle" : "comment")),
+          h("b", {}, inboxFilter === "resolved" ? "No resolved comments" : inboxFilter === "open" ? "All clear" : "No comments yet"),
+          inboxFilter === "open"
+            ? inboxScope === "page"
+              ? "No open comments on this page. Press C to add one."
+              : "No open comments on this site."
+            : inboxScope === "page"
+              ? "Press C, then click anywhere on the page."
+              : "Comments from every page will show up here.",
+        );
 
     return h(
       "div",
-      { "data-fx": "inbox", className: `inbox${enter("inbox")}`, role: "dialog", "aria-label": "Comments" },
+      { "data-fx": "inbox", className: `inbox v2${enter("inbox")}`, role: "dialog", "aria-label": "Comments" },
+      closeBtn("Close (Esc)", () => ((inbox = false), (inboxSearch = null), (inboxMenu = false), render())),
       h(
         "div",
-        { className: "inbox-head" },
-        h("div", { className: "row1" }, h("h3", {}, project ? `${project.name} · Comments` : "Comments"), iconBtn("x", "Close (Esc)", () => ((inbox = false), render()))),
-        h("div", { className: "seg" }, seg("page", "This page"), seg("all", "All pages")),
+        { className: "inbox-head v2" },
+        head,
         h(
           "div",
-          { className: "filters" },
-          chip("open", "Open"),
-          chip("resolved", "Resolved"),
-          chip("all", "All"),
-          h(
-            "button",
-            {
-              className: `btn ghost sm mark-all ${unread.length ? "" : "hidden"}`,
-              "aria-hidden": unread.length ? undefined : "true",
-              tabindex: unread.length ? undefined : "-1",
-              onclick: () => (markSeen(...unread), render()),
-            },
-            "Mark all read",
-          ),
+          { className: "tabs", role: "tablist" },
+          tab("page", "This page"),
+          tab("all", "All pages"),
+          h("span", { className: "grow" }),
+          unread.length > 0 && h("button", { className: "link mark-all", onclick: () => (markSeen(...unread), render()) }, `Mark ${unread.length} read`),
         ),
       ),
-      h(
-        "div",
-        { className: "list" },
-        ...(list.length
-          ? list.map((t) => {
-              const u = isUnread(t);
-              return h(
-                "button",
-                { className: `item ${u ? "unread" : ""} ${activeId === t.id ? "active" : ""}`, onclick: () => focusThread(t) },
-                avatar(t.authorName, 28, t.authorAvatarUrl),
-                h(
-                  "div",
-                  { className: "item-main" },
-                  h("div", { className: "item-top" }, h("b", {}, t.authorName), h("span", {}, ago(lastActivity(t).at)), u && h("span", { className: "udot", title: "Unread" })),
-                  h("div", { className: "item-body" }, plain(t.body)),
-                  h(
-                    "div",
-                    { className: "item-meta" },
-                    prioChip(prio(t)),
-                    h("span", { className: "mono" }, label(t)),
-                    t.replies.length > 0 && h("span", {}, `${t.replies.length} ${t.replies.length === 1 ? "reply" : "replies"}`),
-                    t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
-                    inboxScope === "all" && h("span", { className: "path mono", title: t.fullUrl }, pathOf(t.fullUrl)),
-                  ),
-                ),
-              );
-            })
-          : [
-              h(
-                "div",
-                { className: "empty" },
-                h("b", {}, inboxFilter === "resolved" ? "No resolved comments" : "No comments yet"),
-                inboxScope === "page" ? "Press C or click the comment button, then click anywhere on the page." : "Comments from every page will show up here.",
-              ),
-            ]),
-      ),
+      h("div", { className: "list" }, ...(list.length ? list.map(row) : [empty])),
     );
   }
 
   // ---------- docked pill + menu ----------
-  type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; danger?: boolean; run: () => void };
+  type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; danger?: boolean; ext?: boolean; run: () => void };
+
+  const hideItem = (): MenuItem => ({ id: "hide", label: "Hide toolbar", icon: "eyeOff", kbd: "Ctrl .", run: () => setHidden(true) });
 
   // Cycles Auto → Light → Dark; the menu stays open so the change is visible straight away.
   function themeItem(): MenuItem {
@@ -1735,27 +1899,6 @@ const THREAD_PARAM = "fixes_thread";
     const tools: MenuItem[] = [
       { id: "inspect", label: inspecting ? "Stop inspecting" : "Inspect CSS", icon: "inspect", kbd: "X", run: () => (close(), toggleInspect()) },
     ];
-    if (!me)
-      return [
-        {
-          title: "Comments",
-          items: [
-            {
-              id: "signin",
-              label: signingIn ? "Cancel sign-in" : "Sign in with Google to comment",
-              icon: signingIn ? "x" : "google",
-              run: () => {
-                close();
-                if (signingIn) {
-                  stopSignIn();
-                  render();
-                } else signIn();
-              },
-            },
-          ],
-        },
-        { title: "Tools", items: [...tools, themeItem()] },
-      ];
     return [
       {
         title: "Comments",
@@ -1779,7 +1922,15 @@ const THREAD_PARAM = "fixes_thread";
           },
         ],
       },
-      { title: "Tools", items: [...tools, themeItem()] },
+      {
+        title: "Tools",
+        items: [
+          ...tools,
+          themeItem(),
+          hideItem(),
+          { id: "dashboard", label: "Open in Fixes dashboard", icon: "external", ext: true, run: () => (close(), render(), openTab(dashUrl())) },
+        ],
+      },
       { title: "Account", items: [{ id: "signout", label: "Sign out", icon: "logout", danger: true, run: () => (close(), signOut()) }] },
     ];
   }
@@ -1822,6 +1973,17 @@ const THREAD_PARAM = "fixes_thread";
       await loadAccess();
     });
 
+  const setLinkSharing = (on: boolean, reset = false) =>
+    run("join", async () => {
+      const res = await api<{ join: NonNullable<Access["join"]> }>("/api/widget/invites", {
+        method: "PATCH",
+        body: JSON.stringify({ key: KEY, linkSharing: on, reset }),
+      });
+      if (access) access.join = res.join;
+      // The General access card already shows the new state; only a reset needs spelling out.
+      shareResult = reset ? { ok: true, text: "New link created. The old link no longer works." } : null;
+    });
+
   const revokeInvite = (id: string, email: string) =>
     run(`revoke:${id}`, async () => {
       await api(`/api/widget/invites?key=${encodeURIComponent(KEY!)}&id=${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -1835,7 +1997,7 @@ const THREAD_PARAM = "fixes_thread";
       type: "text",
       inputmode: "email",
       autocomplete: "email",
-      placeholder: "name@company.com",
+      placeholder: "Add people by email",
       "data-key": "share",
       "aria-label": "Email address to invite",
       value: texts.share ?? "",
@@ -1850,18 +2012,75 @@ const THREAD_PARAM = "fixes_thread";
         sendInvite();
       }
     });
-    const inviteBtn = h("button", { className: "btn sm", disabled: !(texts.share ?? "").trim() || !!busy.share, onclick: sendInvite }, busy.share ? "Inviting…" : "Invite");
-    const pageLink = (() => {
+    const inviteBtn = h(
+      "button",
+      { className: "share-send", disabled: !(texts.share ?? "").trim() || !!busy.share, onclick: sendInvite },
+      busy.share ? h("span", { className: "spin" }) : "",
+      busy.share ? "Inviting" : "Invite",
+    );
+    const pageWith = (k: string, v: string) => {
       const u = new URL(location.href);
-      for (const k of [...u.searchParams.keys()]) if (k.startsWith("fixes_")) u.searchParams.delete(k);
-      u.searchParams.set("fixes_invite", "1");
+      for (const p of [...u.searchParams.keys()]) if (p.startsWith("fixes_")) u.searchParams.delete(p);
+      u.searchParams.set(k, v);
       u.hash = "";
       return u.toString();
-    })();
+    };
+    const pageLink = pageWith("fixes_invite", "1");
+    const join = access?.join;
+    const joinLink = join?.enabled && join.token ? pageWith("fixes_join", join.token) : "";
     const expires = (iso: string) => {
       const d = Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86400_000));
       return d <= 1 ? "expires today" : `expires in ${d} days`;
     };
+    const people = (access?.members.length ?? 0) + (access?.invites.length ?? 0);
+    const close = () => ((accountMenu = false), (menuView = "actions"), render());
+
+    const general = join
+      ? h(
+          "div",
+          { className: `share-access ${join.enabled ? "on" : ""}` },
+          h(
+            "div",
+            { className: "share-access-row" },
+            h("span", { className: "share-access-ic" }, icon(join.enabled ? "globe" : "lock")),
+            h(
+              "div",
+              { className: "grow" },
+              h("b", {}, join.enabled ? "Anyone with the link" : "Restricted"),
+              h(
+                "span",
+                {},
+                join.enabled
+                  ? "Can join and comment after Google sign-in"
+                  : join.canManage
+                    ? "Only people you invite can comment"
+                    : "Only invited people · owners can change this",
+              ),
+            ),
+            join.canManage &&
+              h(
+                "button",
+                {
+                  className: `switch ${join.enabled ? "on" : ""}`,
+                  role: "switch",
+                  "aria-checked": join.enabled ? "true" : "false",
+                  "aria-label": "Anyone with the link can join",
+                  title: join.enabled ? "Turn off link sharing" : "Let anyone with the link join",
+                  disabled: !!busy.join,
+                  onclick: () => setLinkSharing(!join.enabled),
+                },
+                h("span", { className: "knob" }),
+              ),
+          ),
+          joinLink &&
+            h(
+              "div",
+              { className: "share-link" },
+              h("span", { className: "mono", title: joinLink }, joinLink.replace(/^https?:\/\//, "")),
+              join.canManage && h("button", { className: "link", title: "Make a new link; the current one stops working", onclick: () => setLinkSharing(true, true) }, "Reset"),
+            ),
+        )
+      : h("div", { className: "share-access skeleton" });
 
     return [
       h(
@@ -1872,61 +2091,142 @@ const THREAD_PARAM = "fixes_thread";
           { className: "icon-btn", title: "Back (Esc)", "aria-label": "Back", onclick: () => ((menuView = "actions"), (autofocusKey = "menu"), render()) },
           icon("back"),
         ),
-        h("b", {}, "Share access"),
-        h("span", { className: "cmd-chip" }, project?.name ?? "Fixes"),
+        h("div", { className: "share-title" }, h("b", {}, `Share ${project?.name ?? "this site"}`), h("span", {}, location.host)),
       ),
       h(
         "div",
-        { className: "cmd-body" },
-        h("div", { className: "share-form" }, input, inviteBtn),
-        h("p", { className: "share-hint" }, "They sign in with Google using this email, then can comment on any page of this site."),
-        errors.share && h("div", { className: "err share-msg" }, errors.share),
-        shareResult &&
+        { className: "cmd-body share-body" },
+        h("label", { className: "share-invite" }, icon("mail"), input, inviteBtn),
+        errors.share
+          ? h("div", { className: "share-msg bad" }, errors.share)
+          : shareResult
+            ? h(
+                "div",
+                { className: `share-msg ${shareResult.ok ? "ok" : "bad"}` },
+                h("div", { className: "share-msg-text" }, shareResult.ok && icon("check"), h("span", {}, shareResult.text)),
+                shareResult.link &&
+                  h(
+                    "div",
+                    { className: "share-link" },
+                    h("span", { className: "mono" }, shareResult.link),
+                    copyBtn("share-result", "link", "Copy invite link", () => navigator.clipboard.writeText(shareResult!.link!)),
+                  ),
+              )
+            : h("p", { className: "share-hint" }, "They sign in with Google using this address, then can comment on any page."),
+
+        h("div", { className: "share-sec" }, h("span", {}, "People with access"), access && h("span", { className: "share-n" }, String(people))),
+        !access && h("div", { className: "cmd-empty" }, "Loading…"),
+        access &&
           h(
             "div",
-            { className: `share-msg ${shareResult.ok ? "ok" : "bad"}` },
-            h("span", {}, shareResult.text),
-            shareResult.link &&
+            { className: "share-people" },
+            ...access.members.map((m) =>
               h(
                 "div",
-                { className: "share-link" },
-                h("span", { className: "mono" }, shareResult.link),
-                copyBtn("share-result", "link", "Copy invite link", () => navigator.clipboard.writeText(shareResult!.link!)),
+                { className: "share-person" },
+                avatar(m.name, 32, m.avatarUrl),
+                h("div", { className: "grow" }, h("b", {}, m.name, me && m.id === me.id ? h("span", { className: "you" }, "You") : ""), h("span", {}, m.email)),
+                h("span", { className: `role ${m.role}` }, m.role === "owner" ? "Owner" : "Member"),
               ),
+            ),
+            ...access.invites.map((i) =>
+              h(
+                "div",
+                { className: "share-person pending" },
+                h("span", { className: "avatar ghost" }, icon("mail")),
+                h("div", { className: "grow" }, h("b", {}, i.email), h("span", {}, `Invite sent · ${expires(i.expiresAt)}`)),
+                h("span", { className: "role pending" }, "Pending"),
+                i.canRevoke && iconBtn("trash", `Revoke invite for ${i.email}`, () => revokeInvite(i.id, i.email), "danger revoke"),
+              ),
+            ),
           ),
+
+        h("div", { className: "share-sec" }, h("span", {}, "General access")),
+        general,
+        errors.join && h("div", { className: "share-msg bad" }, errors.join),
+      ),
+      h(
+        "div",
+        { className: "share-foot" },
         h(
-          "div",
-          { className: "share-row" },
-          icon("link"),
-          h("div", { className: "grow" }, h("b", {}, "Link to this page"), h("span", {}, "Works for people who have access")),
-          copyBtn("share-page", "link", "Copy link", () => navigator.clipboard.writeText(pageLink)),
+          "button",
+          {
+            className: `share-copy ${copiedKey === "share-foot" ? "copied" : ""}`,
+            title: joinLink ? "Anyone with this link can join" : "Opens this page; works for people who have access",
+            onclick: () => copyText(joinLink || pageLink, "share-foot", "Link"),
+          },
+          icon(copiedKey === "share-foot" ? "check" : "link"),
+          copiedKey === "share-foot" ? "Copied" : joinLink ? "Copy join link" : "Copy page link",
         ),
-        h("div", { className: "cmd-title" }, access ? `People with access · ${access.members.length}` : "People with access"),
-        !access && h("div", { className: "cmd-empty" }, "Loading…"),
-        ...(access?.members ?? []).map((m) =>
-          h(
-            "div",
-            { className: "share-person" },
-            avatar(m.name, 28, m.avatarUrl),
-            h("div", { className: "grow" }, h("b", {}, m.name, me && m.id === me.id ? h("span", { className: "you" }, " (you)") : ""), h("span", {}, m.email)),
-            h("span", { className: "role" }, m.role === "owner" ? "Owner" : "Member"),
-          ),
-        ),
-        access && access.invites.length > 0 && h("div", { className: "cmd-title" }, `Pending invites · ${access.invites.length}`),
-        ...(access?.invites ?? []).map((i) =>
-          h(
-            "div",
-            { className: "share-person pending" },
-            h("span", { className: "avatar ghost" }, icon("mail")),
-            h("div", { className: "grow" }, h("b", {}, i.email), h("span", {}, `Invited · ${expires(i.expiresAt)}`)),
-            i.canRevoke && iconBtn("x", "Revoke invite", () => revokeInvite(i.id, i.email), "danger"),
-          ),
-        ),
+        h("button", { className: "share-done", onclick: close }, "Done"),
       ),
     ];
   }
 
+  const kbdCaps = (k?: string) => k && h("span", { className: "kbds" }, ...k.split(" ").map((c) => h("span", { className: "kbd" }, c)));
+
+  /** Signed out: what Fixes is, one button to sign in, and the tools that work without an account. */
+  function welcomePanel() {
+    const joining = !!store.get(JOIN_KEY);
+    const items: MenuItem[] = [
+      { id: "inspect", label: "Inspect CSS", icon: "inspect", kbd: "X", run: () => ((accountMenu = false), toggleInspect()) },
+      themeItem(),
+      hideItem(),
+      { id: "about", label: "About Fixes", icon: "info", ext: true, run: () => openTab(API) },
+    ];
+    const feats: [IconName, string][] = [
+      ["comment", "Comments"],
+      ["inbox", "Inbox"],
+      ["at", "Mentions"],
+      ["inspect", "Inspect CSS"],
+      ["userPlus", "Share access"],
+      ["moon", "Light & dark"],
+    ];
+    const feat = ([n, t]: [IconName, string]) => h("span", { className: "wl-feat", "aria-label": t }, icon(n));
+    return h(
+      "div",
+      { "data-fx": "menu", className: `cmd dk welcome${enter("menu")}`, role: "dialog", "aria-label": "Fixes" },
+      closeBtn("Close (Esc)", () => ((accountMenu = false), (menuView = "actions"), render())),
+      h(
+        "div",
+        { className: "wl-hero" },
+        h("div", { className: "wl-icons", "aria-hidden": "true" }, ...feats.slice(0, 3).map(feat), h("span", { className: "wl-logo" }, "F"), ...feats.slice(3).map(feat)),
+        h("b", { className: "wl-title" }, "Fixes"),
+        h("span", { className: "wl-sub" }, joining ? "You've been given a link to join this site." : "Comments, inspect, and more."),
+        h(
+          "button",
+          {
+            className: "wl-cta",
+            disabled: signingIn,
+            "data-key": "menu",
+            onclick: () => signIn(),
+          },
+          signingIn ? h("span", { className: "spin" }) : icon("google"),
+          signingIn ? "Waiting for Google…" : "Continue with Google",
+        ),
+        signingIn
+          ? h("button", { className: "link wl-cancel", onclick: () => (stopSignIn(), render()) }, "Cancel")
+          : h("span", { className: "wl-fine" }, joining ? "You'll join as a member and can comment right away." : "Only people with access can comment."),
+      ),
+      h(
+        "div",
+        { className: "wl-list" },
+        ...items.map((i) =>
+          h(
+            "button",
+            { className: "cmd-item", onclick: i.run },
+            icon(i.icon),
+            h("span", { className: "label" }, i.label),
+            kbdCaps(i.kbd),
+            i.ext && h("span", { className: "ext" }, icon("external")),
+          ),
+        ),
+      ),
+    );
+  }
+
   function menuPanel() {
+    if (!me) return welcomePanel();
     const q = menuQuery.trim().toLowerCase();
     const groups = menuGroups()
       .map((g) => ({ ...g, items: g.items.filter((i) => !q || i.label.toLowerCase().includes(q) || g.title.toLowerCase().includes(q)) }))
@@ -1972,12 +2272,13 @@ const THREAD_PARAM = "fixes_thread";
     );
 
     if (menuView === "share")
-      return h("div", { "data-fx": "menu", className: `cmd dk share${enter("menu")}`, role: "dialog", "aria-label": "Share access" }, ...shareView());
+      return h("div", { "data-fx": "menu", className: `cmd dk share${enter("menu")}`, role: "dialog", "aria-label": "Share access" }, closeBtn("Close (Esc)", () => ((accountMenu = false), (menuView = "actions"), render())), ...shareView());
 
     let n = -1;
     return h(
       "div",
-      { "data-fx": "menu", className: `cmd dk${enter("menu")}`, role: "dialog", "aria-label": "Fixes menu" },
+      { "data-fx": "menu", className: `cmd dk${enter("menu")}`, role: "dialog", "aria-label": "Fixes toolbar" },
+      closeBtn("Close (Esc)", () => ((accountMenu = false), (menuView = "actions"), render())),
       h("div", { className: "cmd-head" }, h("span", { className: "cmd-chip" }, "Fixes"), h("div", { className: "cmd-search" }, input, h("span", { className: "kbd" }, "Esc"))),
       h(
         "div",
@@ -2004,7 +2305,8 @@ const THREAD_PARAM = "fixes_thread";
                 icon(i.icon),
                 h("span", { className: "label" }, i.label),
                 i.badge && h("span", { className: "count" }, i.badge),
-                i.kbd && h("span", { className: "kbd" }, i.kbd),
+                kbdCaps(i.kbd),
+                i.ext && h("span", { className: "ext" }, icon("external")),
               );
             }),
           ),
@@ -2034,6 +2336,7 @@ const THREAD_PARAM = "fixes_thread";
     return h(
       "div",
       { "data-fx": "peek", className: `peek dk${enter("peek")}`, role: "region", "aria-label": "Unread comments" },
+      closeBtn("Hide for now", dismiss),
       h(
         "div",
         { className: "peek-head" },
@@ -2041,7 +2344,7 @@ const THREAD_PARAM = "fixes_thread";
         h("b", {}, `${unread.length} unread`),
         h("span", { className: "grow" }),
         h("button", { className: "link", onclick: () => (markSeen(...unread.map((u) => u.t)), render()) }, "Mark all read"),
-        iconBtn("x", "Hide for now", dismiss),
+
       ),
       ...unread.slice(0, 3).map(({ t, m }) =>
         h(
@@ -2089,8 +2392,23 @@ const THREAD_PARAM = "fixes_thread";
 
     const btn = (name: IconName, title: string, on: boolean, onclick: () => void, extra?: Child) =>
       h("button", { className: `tb ${on ? "on" : ""}`, title, "aria-label": title, "aria-pressed": on ? "true" : "false", onclick }, icon(name), extra);
-    tb.append(
-      btn("comment", !me ? "Sign in to comment (C)" : commenting ? "Stop commenting (C)" : "Comment (C)", commenting, toggleCommenting),
+    const toolbarBtn = btn("menu", "Toolbar", accountMenu, () => {
+      accountMenu = !accountMenu;
+      menuView = "actions";
+      if (accountMenu) {
+        inbox = false;
+        inspecting = false;
+        inspected = null;
+      }
+      menuQuery = "";
+      menuIndex = 0;
+      if (accountMenu) autofocusKey = "menu";
+      render();
+    });
+    // Signed out: just the one Toolbar button; it opens the sign-in panel.
+    if (!me) tb.append(toolbarBtn);
+    else tb.append(
+      btn("comment", commenting ? "Stop commenting (C)" : "Comment (C)", commenting, toggleCommenting),
       me ? btn(
           "inbox",
           unread ? `Inbox: ${unread} unread (I)` : "Inbox (I)",
@@ -2099,19 +2417,7 @@ const THREAD_PARAM = "fixes_thread";
           unread > 0 && h("span", { className: "ucount" }, unread > 99 ? "99+" : String(unread)),
         ) : "",
       btn("inspect", inspecting ? "Stop inspecting (X)" : "Inspect CSS (X)", inspecting, toggleInspect),
-      btn("menu", "Menu", accountMenu, () => {
-        accountMenu = !accountMenu;
-        menuView = "actions";
-        if (accountMenu) {
-          inbox = false;
-          inspecting = false;
-          inspected = null;
-        }
-        menuQuery = "";
-        menuIndex = 0;
-        if (accountMenu) autofocusKey = "menu";
-        render();
-      }),
+      toolbarBtn,
     );
     // The open panel (menu, inbox or inspector) grows out of the pill itself: same surface, the pill's
     // buttons stay where they are on its edge. A panel that has been dragged away floats on its own.
@@ -2144,7 +2450,11 @@ const THREAD_PARAM = "fixes_thread";
 
   function inspectorPanel() {
     const el = inspected?.isConnected ? inspected : null;
-    const panel = h("div", { "data-fx": "inspector", className: `inspector dk${enter("inspector")}`, role: "dialog", "aria-label": "CSS inspector" });
+    const panel = h(
+      "div",
+      { "data-fx": "inspector", className: `inspector dk${enter("inspector")}`, role: "dialog", "aria-label": "CSS inspector" },
+      closeBtn("Close inspector (Esc)", () => ((inspecting = false), (inspected = null), render())),
+    );
     const head = h(
       "div",
       { className: "ins-head" },
@@ -2152,7 +2462,7 @@ const THREAD_PARAM = "fixes_thread";
       h("b", {}, "Inspect"),
       h("span", { className: "kbd" }, "X"),
       h("span", { className: "grow" }),
-      iconBtn("x", "Close inspector (Esc)", () => ((inspecting = false), (inspected = null), render())),
+
     );
     if (!el) {
       panel.append(head, h("div", { className: "ins-empty" }, h("b", {}, "Pick an element"), "Hover anything on the page, then click it to see its styles."));
@@ -2410,6 +2720,10 @@ const THREAD_PARAM = "fixes_thread";
       prioFor = null;
       render();
     }
+    if (inboxMenu && !(e.target as Element).closest?.(".inbox-pick")) {
+      inboxMenu = false;
+      render();
+    }
   });
   root.addEventListener("focusin", (e) => {
     const el = (e.target as Element).closest?.<HTMLElement>("[data-tip], [title]");
@@ -2445,6 +2759,13 @@ const THREAD_PARAM = "fixes_thread";
     nowOpen = new Set();
     pinEls = [];
     cardEl = null;
+    if (tbHidden) {
+      // Hidden with Ctrl+.: nothing on the page except a short confirmation.
+      if (toast) root.append(h("div", { className: "toast solo", role: "status" }, toast));
+      document.documentElement.style.cursor = "";
+      wasOpen = nowOpen;
+      return;
+    }
 
     if (me && showPins) {
       const visible = pageThreads().filter((t) => showResolvedPins || t.status === "open" || t.id === activeId);
@@ -2542,6 +2863,8 @@ const THREAD_PARAM = "fixes_thread";
       const ta = root.querySelector<HTMLTextAreaElement>(`[data-key="${key}"]`);
       if (ta) {
         ta.focus({ preventScroll: true });
+        // Buttons can take focus too (the sign-in panel's Continue button); only text boxes have a caret.
+        if (!(ta instanceof HTMLInputElement || ta instanceof HTMLTextAreaElement)) return;
         if (caret && key === focusKey) ta.setSelectionRange(caret[0] ?? ta.value.length, caret[1] ?? ta.value.length);
         else ta.setSelectionRange(ta.value.length, ta.value.length);
       }

@@ -2,13 +2,13 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { getUser } from "@/lib/auth";
 import { originAllowed, parseOrigins } from "@/lib/origins";
-import { hasGoogleAccount } from "@/lib/widget-auth";
+import { hasGoogleAccount, joinTokenValid } from "@/lib/widget-auth";
 import { Logo } from "@/components/auth-form";
 import { CompleteWidgetSignIn, GoogleSignIn } from "@/components/widget-auth";
 
 // Popup opened by the embedded widget: sign in with Google, check the person was invited to
 // the project, then hand the sign-in back to the widget (which is polling for it).
-//   /widget/auth?key=pk_xxx&origin=https://site.example&nonce=<random>
+//   /widget/auth?key=pk_xxx&origin=https://site.example&nonce=<random>[&join=<join link token>]
 
 function Card({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -31,7 +31,8 @@ export default async function WidgetAuthPage({ searchParams }: { searchParams: P
   const key = one(sp.key);
   const origin = one(sp.origin);
   const nonce = one(sp.nonce);
-  const returnTo = `/widget/auth?${new URLSearchParams({ key, origin, nonce })}`;
+  const join = one(sp.join);
+  const returnTo = `/widget/auth?${new URLSearchParams({ key, origin, nonce, ...(join ? { join } : {}) })}`;
 
   if (!key || !nonce || nonce.length < 20 || nonce.length > 200 || !/^https?:\/\/[^/]+$/.test(origin))
     return <Card title="Invalid sign-in link">Close this window and click Feedback on the site again.</Card>;
@@ -49,7 +50,13 @@ export default async function WidgetAuthPage({ searchParams }: { searchParams: P
     );
 
   const site = new URL(origin).host;
-  const intro = (
+  const viaLink = await joinTokenValid(project.id, join);
+  const intro = viaLink ? (
+    <p>
+      You were given a link to <span className="font-medium text-foreground">{project.name}</span>. Sign in with Google to join and
+      leave feedback on <span className="font-medium text-foreground">{site}</span>.
+    </p>
+  ) : (
     <p>
       Sign in to leave feedback on <span className="font-medium text-foreground">{site}</span>. Only people invited to{" "}
       <span className="font-medium text-foreground">{project.name}</span> can comment.
@@ -107,7 +114,7 @@ export default async function WidgetAuthPage({ searchParams }: { searchParams: P
         )
         .limit(1);
 
-  if (!member && !invite)
+  if (!member && !invite && !viaLink)
     return (
       <Card title="You haven't been invited">
         <p>
@@ -121,7 +128,7 @@ export default async function WidgetAuthPage({ searchParams }: { searchParams: P
 
   return (
     <Card title="Signed in">
-      <CompleteWidgetSignIn projectKey={key} origin={origin} nonce={nonce} />
+      <CompleteWidgetSignIn projectKey={key} origin={origin} nonce={nonce} join={join} />
     </Card>
   );
 }
