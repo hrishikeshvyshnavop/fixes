@@ -37,6 +37,18 @@ export function PATCH(req: Request, { params }: { params: Promise<{ id: string }
       return json(req, updated);
     }
 
+    // Priority (P0–P3) — any member.
+    if (b.priority !== undefined) {
+      if (![0, 1, 2, 3].includes(b.priority)) throw new ApiError(400, "Priority must be 0–3");
+      const [updated] = await db
+        .update(schema.comments)
+        .set({ priority: b.priority })
+        .where(where)
+        .returning({ id: schema.comments.id, priority: schema.comments.priority });
+      if (!updated) throw new ApiError(404, "Comment not found");
+      return json(req, updated);
+    }
+
     if (b.body !== undefined) {
       const [c] = await db.select({ authorId: schema.comments.authorId }).from(schema.comments).where(where);
       if (!c) throw new ApiError(404, "Comment not found");

@@ -148,6 +148,9 @@ CREATE TABLE IF NOT EXISTS reactions (
 );
 CREATE INDEX IF NOT EXISTS reactions_comment_idx ON reactions(comment_id);
 
+-- Comment priority: 0 = P0 (urgent) … 3 = P3 (low).
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS priority integer NOT NULL DEFAULT 2;
+
 -- Dashboard read state: when each user last opened each feedback item.
 CREATE TABLE IF NOT EXISTS comment_views (
   user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,

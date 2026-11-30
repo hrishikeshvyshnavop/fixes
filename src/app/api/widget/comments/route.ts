@@ -64,6 +64,7 @@ export function POST(req: Request) {
       body: str(b.body, "body", 5000),
       authorName: user.name,
       authorId: user.id,
+      priority: typeof b.priority === "number" && [0, 1, 2, 3].includes(b.priority) ? b.priority : 2,
       screenshot,
       meta: {
         userAgent: req.headers.get("user-agent") ?? undefined,

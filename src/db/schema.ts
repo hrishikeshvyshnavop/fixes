@@ -61,6 +61,8 @@ export const comments = pgTable(
     authorId: text("author_id"),
     editedAt: timestamp("edited_at", { withTimezone: true }),
     status: text("status", { enum: ["open", "resolved"] }).notNull().default("open"),
+    // 0 = P0 (urgent) … 3 = P3 (low). Shown on the widget's pins.
+    priority: integer("priority").notNull().default(2),
     screenshot: text("screenshot"), // JPEG data URL (MVP: stored inline)
     meta: jsonb("meta").$type<CommentMeta>().notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

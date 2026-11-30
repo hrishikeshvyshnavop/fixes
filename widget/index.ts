@@ -24,6 +24,7 @@ type Reply = {
 type Thread = {
   id: string;
   number: number;
+  priority?: number; // 0 = P0 (urgent) … 3 = P3 (low)
   pageUrl: string;
   fullUrl: string;
   selector: string;
@@ -49,6 +50,7 @@ type Anchor = { selector: string; offsetX: number; offsetY: number; pageX: numbe
 type Details = { label: string; size: string; text: string };
 type Draft = Anchor & {
   details: Details;
+  priority?: number;
   quote?: string;
   screenshot?: Promise<string | null>; // started on send (or when details open), never while typing
   shotAt: { x: number; y: number; w: number; h: number; sx: number; sy: number }; // area + scroll at click time
@@ -126,6 +128,15 @@ const THREAD_PARAM = "fixes_thread";
   let accountMenu = false; // the docked pill's menu panel
   let menuQuery = "";
   let menuIndex = 0;
+  // Share view inside the menu panel.
+  type Access = {
+    members: { id: string; name: string; email: string; avatarUrl: string | null; role: "owner" | "member" }[];
+    invites: { id: string; email: string; expiresAt: string; canRevoke: boolean }[];
+  };
+  let menuView: "actions" | "share" = "actions";
+  let prioFor: string | null = null; // "new" or a thread id whose priority menu is open
+  let access: Access | null = null;
+  let shareResult: { ok: boolean; text: string; link?: string } | null = null;
   let inspecting = false; // CSS inspector mode
   let inspected: Element | null = null; // element pinned in the inspector
   let peekHidden = ""; // latest activity time the unread preview was dismissed at
@@ -155,6 +166,19 @@ const THREAD_PARAM = "fixes_thread";
   const root = document.createElement("div");
   root.className = "root";
   shadow.append(style, root);
+
+  // Appearance: Auto (dark toolbar, cards follow the OS), Light or Dark. Remembered per browser.
+  type Theme = "auto" | "light" | "dark";
+  const THEME_KEY = "fb_widget_theme";
+  let theme: Theme = ((): Theme => {
+    const t = store.get(THEME_KEY);
+    return t === "light" || t === "dark" ? t : "auto";
+  })();
+  const applyTheme = () => {
+    root.classList.toggle("light", theme === "light");
+    root.classList.toggle("dark", theme === "dark");
+  };
+  applyTheme();
   (document.body ?? document.documentElement).appendChild(host);
 
   // Geist, like the dashboard. Font faces must be declared on the page, not in the shadow root.
@@ -253,13 +277,13 @@ const THREAD_PARAM = "fixes_thread";
   const findThread = (id: string | null) => (id ? all.find((t) => t.id === id) ?? null : null);
   const canDelete = (authorId: string | null) => !!me && (authorId === me.id || me.role === "owner");
 
-  function flash(msg: string) {
+  function flash(msg: string, ms = 2600) {
     toast = msg;
     clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => {
       toast = "";
       render();
-    }, 2600);
+    }, ms);
     render();
   }
 
@@ -326,6 +350,7 @@ const THREAD_PARAM = "fixes_thread";
         loadMembers();
       }
       openFromUrl();
+      inviteLanding();
       render();
     } catch (e) {
       const status = (e as { status?: number }).status;
@@ -342,6 +367,16 @@ const THREAD_PARAM = "fixes_thread";
     } catch {
       members = [];
     }
+  }
+
+  // Opened from an invite email: explain the next step once.
+  function inviteLanding() {
+    const u = new URL(location.href);
+    if (!u.searchParams.has("fixes_invite")) return;
+    u.searchParams.delete("fixes_invite");
+    history.replaceState(history.state, "", u.toString());
+    lastUrl = location.href;
+    flash(me ? "You have access. Press C, then click anything to comment." : "You're invited! Sign in with Google to start commenting.", 6000);
   }
 
   // Opened from a "copy link" URL: jump to that thread once.
@@ -682,7 +717,7 @@ const THREAD_PARAM = "fixes_thread";
     // Panels open towards the middle of the screen, and stay inside the viewport vertically.
     const b = el.getBoundingClientRect();
     el.classList.toggle("left", b.left + b.width / 2 < innerWidth / 2);
-    const cmd = el.querySelector<HTMLElement>(".cmd, .peek, .inbox, .inspector");
+    const cmd = el.querySelector<HTMLElement>(":scope > :is(.cmd, .peek, .inbox, .inspector):not(.leave)");
     const key = cmd && (cmd.classList.contains("cmd") ? "menu" : cmd.classList.contains("peek") ? "peek" : cmd.classList.contains("inbox") ? "inbox" : "inspector");
     if (cmd && key && !panelPos[key]) {
       // While a panel stays open (switching inbox tabs, filtering the menu) it keeps its top edge and
@@ -887,9 +922,9 @@ const THREAD_PARAM = "fixes_thread";
       return;
     }
     if (ownEvent(e)) return;
-    if (accountMenu || reactFor) {
+    if (accountMenu || reactFor || prioFor) {
       accountMenu = false;
-      reactFor = null;
+      reactFor = prioFor = null;
       render();
     }
     if (inspecting) {
@@ -952,9 +987,13 @@ const THREAD_PARAM = "fixes_thread";
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (mention) mention = null;
+      if (prioFor) prioFor = null;
+      else if (mention) mention = null;
       else if (reactFor) reactFor = null;
-      else if (accountMenu) accountMenu = false;
+      else if (accountMenu && menuView === "share") {
+        menuView = "actions";
+        autofocusKey = "menu";
+      } else if (accountMenu) accountMenu = false;
       else if (inspected) inspected = null;
       else if (inspecting) inspecting = false;
       else if (editing) editing = null;
@@ -1073,6 +1112,7 @@ const THREAD_PARAM = "fixes_thread";
           pageY: d.pageY,
           body,
           screenshot,
+          priority: d.priority ?? 2,
           meta: {
             viewport: { w: innerWidth, h: innerHeight },
             scroll: { x: scrollX, y: scrollY },
@@ -1197,6 +1237,77 @@ const THREAD_PARAM = "fixes_thread";
   };
 
   const copyLink = (t: Thread) => copyText(threadLink(t), `link:${t.id}`, "Link");
+
+  // ---------- priority (P0–P3) ----------
+  const PRIORITIES = [
+    { n: 0, name: "Urgent" },
+    { n: 1, name: "High" },
+    { n: 2, name: "Normal" },
+    { n: 3, name: "Low" },
+  ];
+  const prio = (t: { priority?: number }) => (typeof t.priority === "number" ? t.priority : 2);
+  const prioChip = (n: number, extra = "") => h("span", { className: `prio p${n} ${extra}` }, `P${n}`);
+
+  /** "P2 ▾" button + menu. `key` is "new" for the composer or the thread id. */
+  function prioPicker(key: string, current: number, onPick: (n: number) => void) {
+    const wrap = h("div", { className: "prio-pick" });
+    wrap.append(
+      h(
+        "button",
+        {
+          className: `prio-btn p${current}`,
+          title: `Priority: P${current} ${PRIORITIES[current].name} (click to change)`,
+          "aria-haspopup": "menu",
+          "aria-expanded": prioFor === key ? "true" : "false",
+          onclick: (e: Event) => {
+            e.stopPropagation();
+            prioFor = prioFor === key ? null : key;
+            render();
+          },
+        },
+        `P${current}`,
+      ),
+    );
+    if (prioFor === key)
+      wrap.append(
+        h(
+          "div",
+          { className: "prio-menu", role: "menu" },
+          ...PRIORITIES.map((p) =>
+            h(
+              "button",
+              {
+                className: `mi ${p.n === current ? "sel" : ""}`,
+                role: "menuitemradio",
+                "aria-checked": p.n === current ? "true" : "false",
+                onclick: (e: Event) => {
+                  e.stopPropagation();
+                  prioFor = null;
+                  onPick(p.n);
+                },
+              },
+              prioChip(p.n),
+              p.name,
+              p.n === current && h("span", { className: "kbd-check" }, icon("check")),
+            ),
+          ),
+        ),
+      );
+    return wrap;
+  }
+
+  const setPriority = (t: Thread, n: number) => {
+    const before = prio(t);
+    if (n === before) return render();
+    t.priority = n; // optimistic
+    render();
+    api(`/api/widget/comments/${t.id}`, { method: "PATCH", body: JSON.stringify({ key: KEY, priority: n }) })
+      .then(() => flash(`${label(t)} set to P${n}`))
+      .catch((e) => {
+        t.priority = before;
+        flash((e as Error).message);
+      });
+  };
 
   // ---------- rich text: **bold**, `code`, links, @mentions ----------
   function formatText(body: string): DocumentFragment {
@@ -1359,7 +1470,7 @@ const THREAD_PARAM = "fixes_thread";
 
     return h(
       "div",
-      { className: `card composer dk${enter("composer")}`, role: "dialog", "aria-label": "New comment" },
+      { "data-fx": "composer", className: `card composer dk${enter("composer")}`, role: "dialog", "aria-label": "New comment" },
       d.quote && h("div", { className: "c-quote" }, `“${d.quote}”`),
       box,
       errors.new && h("div", { className: "err" }, errors.new),
@@ -1367,6 +1478,7 @@ const THREAD_PARAM = "fixes_thread";
       h(
         "div",
         { className: "c-tools" },
+        prioPicker("new", d.priority ?? 2, (n) => ((d.priority = n), render())),
         members.length > 0 && iconBtn("at", "Mention someone", mentionBtn),
         iconBtn(
           "camera",
@@ -1470,11 +1582,17 @@ const THREAD_PARAM = "fixes_thread";
     const sk = `status:${t.id}`;
     return h(
       "div",
-      { className: `card${enter(`card:${t.id}`)}`, role: "dialog", "aria-label": `Comment ${label(t)}` },
+      { "data-fx": `card:${t.id}`, className: `card${enter(`card:${t.id}`)}`, role: "dialog", "aria-label": `Comment ${label(t)}` },
       h(
         "div",
         { className: "card-head" },
-        h("div", { className: "title" }, h("span", { className: "mono" }, label(t)), t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved")),
+        h(
+          "div",
+          { className: "title" },
+          h("span", { className: "mono" }, label(t)),
+          prioPicker(t.id, prio(t), (n) => setPriority(t, n)),
+          t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
+        ),
         h(
           "button",
           {
@@ -1526,7 +1644,7 @@ const THREAD_PARAM = "fixes_thread";
 
     return h(
       "div",
-      { className: `inbox${enter("inbox")}`, role: "dialog", "aria-label": "Comments" },
+      { "data-fx": "inbox", className: `inbox${enter("inbox")}`, role: "dialog", "aria-label": "Comments" },
       h(
         "div",
         { className: "inbox-head" },
@@ -1568,6 +1686,7 @@ const THREAD_PARAM = "fixes_thread";
                   h(
                     "div",
                     { className: "item-meta" },
+                    prioChip(prio(t)),
                     h("span", { className: "mono" }, label(t)),
                     t.replies.length > 0 && h("span", {}, `${t.replies.length} ${t.replies.length === 1 ? "reply" : "replies"}`),
                     t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
@@ -1590,6 +1709,22 @@ const THREAD_PARAM = "fixes_thread";
 
   // ---------- docked pill + menu ----------
   type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; danger?: boolean; run: () => void };
+
+  // Cycles Auto → Light → Dark; the menu stays open so the change is visible straight away.
+  function themeItem(): MenuItem {
+    const name = { auto: "Auto", light: "Light", dark: "Dark" }[theme];
+    return {
+      id: "theme",
+      label: `Appearance: ${name}`,
+      icon: theme === "light" ? "sun" : theme === "dark" ? "moon" : "monitor",
+      run: () => {
+        theme = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto";
+        store.set(THEME_KEY, theme === "auto" ? null : theme);
+        applyTheme();
+        render();
+      },
+    };
+  }
 
   function menuGroups(): { title: string; items: MenuItem[] }[] {
     const close = () => {
@@ -1619,13 +1754,14 @@ const THREAD_PARAM = "fixes_thread";
             },
           ],
         },
-        { title: "Tools", items: tools },
+        { title: "Tools", items: [...tools, themeItem()] },
       ];
     return [
       {
         title: "Comments",
         items: [
           { id: "comment", label: commenting ? "Stop commenting" : "Comment", icon: "comment", kbd: "C", run: () => (close(), toggleCommenting()) },
+          { id: "share", label: "Share access", icon: "userPlus", run: openShare },
           {
             id: "inbox",
             label: "Inbox",
@@ -1643,8 +1779,150 @@ const THREAD_PARAM = "fixes_thread";
           },
         ],
       },
-      { title: "Tools", items: tools },
+      { title: "Tools", items: [...tools, themeItem()] },
       { title: "Account", items: [{ id: "signout", label: "Sign out", icon: "logout", danger: true, run: () => (close(), signOut()) }] },
+    ];
+  }
+
+  // ---------- share access ----------
+  function openShare() {
+    accountMenu = true;
+    menuView = "share";
+    inbox = inspecting = false;
+    inspected = null;
+    shareResult = null;
+    autofocusKey = "share";
+    loadAccess();
+    render();
+  }
+
+  async function loadAccess() {
+    try {
+      access = await api<Access>(`/api/widget/invites?key=${encodeURIComponent(KEY!)}`);
+    } catch (e) {
+      shareResult = { ok: false, text: (e as Error).message };
+    }
+    render();
+  }
+
+  const sendInvite = () =>
+    run("share", async () => {
+      const email = (texts.share ?? "").trim();
+      if (!email) return;
+      shareResult = null;
+      const res = await api<{ link: string; emailed: boolean; emailError?: string }>("/api/widget/invites", {
+        method: "POST",
+        body: JSON.stringify({ key: KEY, email, url: location.href }),
+      });
+      texts.share = "";
+      shareResult = res.emailed
+        ? { ok: true, text: `Invite emailed to ${email}.` }
+        : { ok: true, text: `Invite created for ${email}, but email isn't set up on this Fixes server. Send them this link:`, link: res.link };
+      autofocusKey = "share";
+      await loadAccess();
+    });
+
+  const revokeInvite = (id: string, email: string) =>
+    run(`revoke:${id}`, async () => {
+      await api(`/api/widget/invites?key=${encodeURIComponent(KEY!)}&id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      shareResult = { ok: true, text: `Invite for ${email} revoked.` };
+      await loadAccess();
+    });
+
+  function shareView(): Child[] {
+    const input = h("input", {
+      className: "share-input",
+      type: "text",
+      inputmode: "email",
+      autocomplete: "email",
+      placeholder: "name@company.com",
+      "data-key": "share",
+      "aria-label": "Email address to invite",
+      value: texts.share ?? "",
+    });
+    input.addEventListener("input", () => {
+      texts.share = input.value;
+      inviteBtn.disabled = !input.value.trim() || !!busy.share;
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        sendInvite();
+      }
+    });
+    const inviteBtn = h("button", { className: "btn sm", disabled: !(texts.share ?? "").trim() || !!busy.share, onclick: sendInvite }, busy.share ? "Inviting…" : "Invite");
+    const pageLink = (() => {
+      const u = new URL(location.href);
+      for (const k of [...u.searchParams.keys()]) if (k.startsWith("fixes_")) u.searchParams.delete(k);
+      u.searchParams.set("fixes_invite", "1");
+      u.hash = "";
+      return u.toString();
+    })();
+    const expires = (iso: string) => {
+      const d = Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86400_000));
+      return d <= 1 ? "expires today" : `expires in ${d} days`;
+    };
+
+    return [
+      h(
+        "div",
+        { className: "cmd-head share-head" },
+        h(
+          "button",
+          { className: "icon-btn", title: "Back (Esc)", "aria-label": "Back", onclick: () => ((menuView = "actions"), (autofocusKey = "menu"), render()) },
+          icon("back"),
+        ),
+        h("b", {}, "Share access"),
+        h("span", { className: "cmd-chip" }, project?.name ?? "Fixes"),
+      ),
+      h(
+        "div",
+        { className: "cmd-body" },
+        h("div", { className: "share-form" }, input, inviteBtn),
+        h("p", { className: "share-hint" }, "They sign in with Google using this email, then can comment on any page of this site."),
+        errors.share && h("div", { className: "err share-msg" }, errors.share),
+        shareResult &&
+          h(
+            "div",
+            { className: `share-msg ${shareResult.ok ? "ok" : "bad"}` },
+            h("span", {}, shareResult.text),
+            shareResult.link &&
+              h(
+                "div",
+                { className: "share-link" },
+                h("span", { className: "mono" }, shareResult.link),
+                copyBtn("share-result", "link", "Copy invite link", () => navigator.clipboard.writeText(shareResult!.link!)),
+              ),
+          ),
+        h(
+          "div",
+          { className: "share-row" },
+          icon("link"),
+          h("div", { className: "grow" }, h("b", {}, "Link to this page"), h("span", {}, "Works for people who have access")),
+          copyBtn("share-page", "link", "Copy link", () => navigator.clipboard.writeText(pageLink)),
+        ),
+        h("div", { className: "cmd-title" }, access ? `People with access · ${access.members.length}` : "People with access"),
+        !access && h("div", { className: "cmd-empty" }, "Loading…"),
+        ...(access?.members ?? []).map((m) =>
+          h(
+            "div",
+            { className: "share-person" },
+            avatar(m.name, 28, m.avatarUrl),
+            h("div", { className: "grow" }, h("b", {}, m.name, me && m.id === me.id ? h("span", { className: "you" }, " (you)") : ""), h("span", {}, m.email)),
+            h("span", { className: "role" }, m.role === "owner" ? "Owner" : "Member"),
+          ),
+        ),
+        access && access.invites.length > 0 && h("div", { className: "cmd-title" }, `Pending invites · ${access.invites.length}`),
+        ...(access?.invites ?? []).map((i) =>
+          h(
+            "div",
+            { className: "share-person pending" },
+            h("span", { className: "avatar ghost" }, icon("mail")),
+            h("div", { className: "grow" }, h("b", {}, i.email), h("span", {}, `Invited · ${expires(i.expiresAt)}`)),
+            i.canRevoke && iconBtn("x", "Revoke invite", () => revokeInvite(i.id, i.email), "danger"),
+          ),
+        ),
+      ),
     ];
   }
 
@@ -1684,13 +1962,22 @@ const THREAD_PARAM = "fixes_thread";
         h("b", {}, project?.name ?? "Fixes"),
         h("span", { className: "mono", title: location.href }, pathOf(location.href)),
       ),
-      members.length > 0 && h("div", { className: "stack" }, ...members.slice(0, 3).map((m) => avatar(m.name, 24, m.avatarUrl))),
+      members.length > 0 &&
+        h(
+          "button",
+          { className: "stack", title: "Share access", onclick: openShare },
+          ...members.slice(0, 3).map((m) => avatar(m.name, 24, m.avatarUrl)),
+          icon("userPlus"),
+        ),
     );
+
+    if (menuView === "share")
+      return h("div", { "data-fx": "menu", className: `cmd dk share${enter("menu")}`, role: "dialog", "aria-label": "Share access" }, ...shareView());
 
     let n = -1;
     return h(
       "div",
-      { className: `cmd dk${enter("menu")}`, role: "dialog", "aria-label": "Fixes menu" },
+      { "data-fx": "menu", className: `cmd dk${enter("menu")}`, role: "dialog", "aria-label": "Fixes menu" },
       h("div", { className: "cmd-head" }, h("span", { className: "cmd-chip" }, "Fixes"), h("div", { className: "cmd-search" }, input, h("span", { className: "kbd" }, "Esc"))),
       h(
         "div",
@@ -1746,7 +2033,7 @@ const THREAD_PARAM = "fixes_thread";
     };
     return h(
       "div",
-      { className: `peek dk${enter("peek")}`, role: "region", "aria-label": "Unread comments" },
+      { "data-fx": "peek", className: `peek dk${enter("peek")}`, role: "region", "aria-label": "Unread comments" },
       h(
         "div",
         { className: "peek-head" },
@@ -1814,6 +2101,7 @@ const THREAD_PARAM = "fixes_thread";
       btn("inspect", inspecting ? "Stop inspecting (X)" : "Inspect CSS (X)", inspecting, toggleInspect),
       btn("menu", "Menu", accountMenu, () => {
         accountMenu = !accountMenu;
+        menuView = "actions";
         if (accountMenu) {
           inbox = false;
           inspecting = false;
@@ -1856,7 +2144,7 @@ const THREAD_PARAM = "fixes_thread";
 
   function inspectorPanel() {
     const el = inspected?.isConnected ? inspected : null;
-    const panel = h("div", { className: `inspector dk${enter("inspector")}`, role: "dialog", "aria-label": "CSS inspector" });
+    const panel = h("div", { "data-fx": "inspector", className: `inspector dk${enter("inspector")}`, role: "dialog", "aria-label": "CSS inspector" });
     const head = h(
       "div",
       { className: "ins-head" },
@@ -1992,6 +2280,151 @@ const THREAD_PARAM = "fixes_thread";
     return wasOpen.has(key) ? "" : " enter";
   };
 
+  // ---------- close animations ----------
+  // A panel that was open on the previous render but isn't now gets put back for one last
+  // animation (the open animation in reverse), then removed.
+  type Leaving = { el: HTMLElement; docked: boolean; inToolbar: boolean };
+  const reducedMotion = () => matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const DOCKED = ":scope > :is(.cmd, .inbox, .inspector):not(.leave)";
+
+  function collectOpenPanels(): Map<string, Leaving> {
+    const out = new Map<string, Leaving>();
+    root.querySelectorAll<HTMLElement>("[data-fx]:not(.leave)").forEach((el) => {
+      const parent = el.parentElement;
+      const inToolbar = !!parent?.classList.contains("toolbar");
+      out.set(el.dataset.fx!, { el, inToolbar, docked: inToolbar && parent!.classList.contains("expanded") && !el.classList.contains("peek") });
+    });
+    return out;
+  }
+
+  function playLeave(key: string, l: Leaving) {
+    if (reducedMotion()) return;
+    const el = l.el;
+    // Switching straight to another panel/thread: the new one takes the spot, no overlap.
+    if (l.docked && toolbarEl?.querySelector(DOCKED)) return;
+    if ((key.startsWith("card:") || key === "composer") && root.querySelector(":scope > .card:not(.leave)")) return;
+    el.classList.remove("enter", "dragging");
+    el.classList.add("leave");
+    el.removeAttribute("data-key");
+    el.querySelectorAll("[data-key]").forEach((n) => n.removeAttribute("data-key")); // never refocus a dying box
+    el.setAttribute("aria-hidden", "true");
+    el.dataset.leaveStart = String(performance.now());
+    el.dataset.leaveIn = l.inToolbar ? (l.docked ? "dock" : "toolbar") : "root";
+    attachLeaving(el);
+
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      const parent = el.parentElement;
+      el.remove();
+      // The toolbar only looked "expanded" for this animation: give the pill its own look back.
+      if (el.dataset.leaveIn === "dock" && parent?.classList.contains("toolbar") && !parent.querySelector(DOCKED))
+        parent.classList.remove("expanded");
+    };
+    el.addEventListener("animationend", (e) => e.target === el && finish());
+    setTimeout(finish, 700); // safety net (tab hidden, animation interrupted…)
+  }
+
+  // Put a closing panel into the current DOM. render() rebuilds everything, so a panel that is
+  // still closing gets re-attached, resuming its animation where it was (negative delay).
+  function attachLeaving(el: HTMLElement) {
+    const elapsed = performance.now() - Number(el.dataset.leaveStart ?? performance.now());
+    el.style.setProperty("--ld", `${-Math.round(elapsed)}ms`);
+    const tb = toolbarEl;
+    if (el.dataset.leaveIn !== "root" && tb) {
+      if (el.dataset.leaveIn === "dock") tb.classList.add("expanded");
+      tb.append(el);
+    } else root.append(el);
+  }
+
+  // ---------- tooltips ----------
+  // Styled tooltips instead of the browser's: any element with a title gets one. The title moves to
+  // data-tip so the native tooltip never shows; "Label (K)" renders the shortcut as a key cap.
+  const tip = h("div", { className: "tip", role: "tooltip" });
+  let tipFor: HTMLElement | null = null;
+  let tipTimer = 0;
+  let tipWarmUntil = 0; // moving between buttons right after a tooltip shows them instantly
+
+  function hideTip() {
+    clearTimeout(tipTimer);
+    if (tipFor) tipWarmUntil = Date.now() + 400;
+    tipFor = null;
+    tip.remove();
+  }
+
+  function showTip(el: HTMLElement) {
+    const text = el.dataset.tip;
+    // No tooltip over a button whose own menu is open (it would cover the menu).
+    if (!text || !el.isConnected || el.getAttribute("aria-expanded") === "true") return;
+    const m = /^([\s\S]*?)\s*\(([^()]{1,12})\)$/.exec(text);
+    tip.replaceChildren(h("span", {}, m ? m[1] : text));
+    if (m) tip.append(h("span", { className: "kbd" }, m[2]));
+    tip.className = "tip";
+    root.append(tip);
+    const r = el.getBoundingClientRect();
+    const t = tip.getBoundingClientRect();
+    const gap = 8;
+    // Toolbar buttons: beside the pill, towards the middle of the screen. Everything else: above.
+    const tb = el.closest(".toolbar");
+    let x: number;
+    let y: number;
+    if (tb && el.closest(".tb, .grip")) {
+      const leftSide = tb.classList.contains("left");
+      x = leftSide ? r.right + gap : r.left - gap - t.width;
+      y = r.top + r.height / 2 - t.height / 2;
+      tip.classList.add(leftSide ? "right" : "left");
+    } else {
+      x = r.left + r.width / 2 - t.width / 2;
+      y = r.top - gap - t.height;
+      if (y < 6) {
+        y = r.bottom + gap;
+        tip.classList.add("below");
+      } else tip.classList.add("above");
+    }
+    tip.style.left = `${Math.round(Math.min(Math.max(6, x), innerWidth - t.width - 6))}px`;
+    tip.style.top = `${Math.round(Math.min(Math.max(6, y), innerHeight - t.height - 6))}px`;
+    tip.classList.add("show");
+  }
+
+  root.addEventListener("pointerover", (e) => {
+    const el = (e.target as Element).closest?.<HTMLElement>("[title], [data-tip]");
+    if (!el || !root.contains(el) || el === tip) return;
+    if (el.hasAttribute("title")) {
+      el.dataset.tip = el.getAttribute("title") ?? "";
+      el.removeAttribute("title");
+    }
+    if (el === tipFor) return;
+    hideTip();
+    if (drag || pinDragged) return;
+    tipFor = el;
+    tipTimer = window.setTimeout(() => tipFor === el && showTip(el), Date.now() < tipWarmUntil ? 0 : 450);
+  });
+  root.addEventListener("pointerout", (e) => {
+    if (tipFor && !tipFor.contains(e.relatedTarget as Node | null)) hideTip();
+  });
+  root.addEventListener("pointerdown", hideTip, true);
+  // A click anywhere else in the widget closes an open priority menu.
+  root.addEventListener("click", (e) => {
+    if (prioFor && !(e.target as Element).closest?.(".prio-pick")) {
+      prioFor = null;
+      render();
+    }
+  });
+  root.addEventListener("focusin", (e) => {
+    const el = (e.target as Element).closest?.<HTMLElement>("[data-tip], [title]");
+    if (!el || !(el as HTMLElement).matches(":focus-visible")) return;
+    if (el.hasAttribute("title")) {
+      el.dataset.tip = el.getAttribute("title") ?? "";
+      el.removeAttribute("title");
+    }
+    hideTip();
+    tipFor = el;
+    showTip(el);
+  });
+  root.addEventListener("focusout", hideTip);
+  addEventListener("scroll", hideTip, { passive: true, capture: true });
+
   // ---------- render ----------
   let pinEls: { el: HTMLElement; c: Anchor }[] = [];
   let cardEl: { el: HTMLElement; c: Anchor } | null = null;
@@ -2005,6 +2438,9 @@ const THREAD_PARAM = "fixes_thread";
     const listScroll = root.querySelector(".list")?.scrollTop ?? 0;
     const bodyScroll = root.querySelector(".card-body")?.scrollTop ?? null;
 
+    const before = collectOpenPanels();
+    const stillLeaving = Array.from(root.querySelectorAll<HTMLElement>(".leave"));
+    hideTip();
     root.replaceChildren();
     nowOpen = new Set();
     pinEls = [];
@@ -2017,7 +2453,7 @@ const THREAD_PARAM = "fixes_thread";
           "button",
           {
             className: `pin ${t.status === "resolved" ? "resolved" : ""} ${activeId === t.id ? "active" : ""} ${canMove(t) ? "movable" : ""}`,
-            title: `${label(t)} · ${t.authorName}: ${t.body.slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
+            title: `${label(t)} · P${prio(t)} ${PRIORITIES[prio(t)].name} · ${t.authorName}: ${t.body.slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
             onpointerdown: (e: PointerEvent) => onPinDown(e, t, el),
             onclick: (e: Event) => {
               e.stopPropagation();
@@ -2032,7 +2468,7 @@ const THREAD_PARAM = "fixes_thread";
               render();
             },
           },
-          avatar(t.authorName, 26, t.authorAvatarUrl),
+          h("span", { className: `pin-prio p${prio(t)}` }, `P${prio(t)}`),
           isUnread(t) && h("span", { className: "dot" }),
         );
         pinEls.push({ el, c: t });
@@ -2091,6 +2527,8 @@ const THREAD_PARAM = "fixes_thread";
     document.documentElement.style.cursor = (commenting && !draft) || inspecting ? "crosshair" : "";
     wasOpen = nowOpen;
     reposition();
+    for (const el of stillLeaving) attachLeaving(el);
+    for (const [k, l] of before) if (!nowOpen.has(k)) playLeave(k, l);
 
     const list = root.querySelector(".list");
     if (list) list.scrollTop = listToTop ? 0 : listScroll;

@@ -48,6 +48,7 @@ export async function listComments(opts: {
       authorAvatarUrl: schema.users.avatarUrl,
       editedAt: comments.editedAt,
       status: comments.status,
+      priority: comments.priority,
       meta: comments.meta,
       createdAt: comments.createdAt,
       screenshot: comments.screenshot,
