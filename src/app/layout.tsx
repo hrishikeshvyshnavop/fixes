@@ -21,12 +21,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       </head>
       <body className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased`}>
         {children}
-        {/* Feedback on Fixes itself, via the "Fixes" project (allowed: fixes-six.vercel.app and localhost:3001).
-            Local dev loads this server's own widget build so widget changes show up immediately.
+        {/* Feedback on Fixes itself, via the "Fixes" project (its Allowed origins must list the production domain).
+            Always this server's own widget build, so it follows whatever domain the app is served from.
             Preview deployments are skipped: their URLs aren't in the allowed list. */}
         {(process.env.VERCEL_ENV === "production" || process.env.NODE_ENV === "development") && (
           <Script
-            src={process.env.VERCEL_ENV === "production" ? "https://fixes-six.vercel.app/widget.js" : "/widget.js"}
+            src="/widget.js"
             data-key="pk_2YnBCfcU0LTkrXen"
             strategy="afterInteractive"
           />
