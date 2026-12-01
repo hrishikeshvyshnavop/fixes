@@ -6,12 +6,15 @@ import { ArrowLeft, KeyRound, Mail, ShieldCheck } from "lucide-react";
 import { login, signup, type FormState } from "@/app/auth-actions";
 import { authClient } from "@/lib/auth-client";
 import { input } from "./styles";
+import { Logo } from "./logo";
 
 type Method = "google" | "email" | "sso" | "passkey";
 const LAST_COOKIE = "pp_last_login"; // remembers the last sign-in method on this browser
 
 const ERRORS: Record<string, string> = {
   google_failed: "Google sign-in didn't complete. Please try again.",
+  account_not_linked:
+    "This email already has a Fixes account that signs in with a password. Log in with your email and password instead.",
 };
 
 const noopSubscribe = () => () => {};
@@ -33,17 +36,7 @@ function GoogleG({ className = "" }: { className?: string }) {
   );
 }
 
-export function Logo({ size = 48 }: { size?: number }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="inline-flex items-center justify-center bg-primary font-bold text-primary-foreground shadow-sm"
-      style={{ width: size, height: size, borderRadius: `${size / 2}px ${size / 2}px ${size / 2}px ${size / 7}px`, fontSize: size * 0.42 }}
-    >
-      F
-    </span>
-  );
-}
+export { Logo };
 
 // Tall, full-width option buttons like the reference.
 const optionBase =

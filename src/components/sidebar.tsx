@@ -12,6 +12,7 @@ import { currentWorkspace, inWorkspace, listWorkspaces } from "@/lib/workspaces"
 import { WorkspaceSwitcher } from "./workspace-switcher";
 import { AccountMenu } from "./account-menu";
 import { Notifications } from "./notifications";
+import { Logo as BrandLogo } from "./logo";
 
 async function loadProjects(userId: string, workspaceId: string | undefined) {
   const db = await getDb();
@@ -33,13 +34,7 @@ async function loadProjects(userId: string, workspaceId: string | undefined) {
     .orderBy(asc(projects.createdAt));
 }
 
-function Logo() {
-  return (
-    <span className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[11px_11px_11px_3px] bg-primary text-[11px] font-bold text-primary-foreground">
-      F
-    </span>
-  );
-}
+const Logo = () => <BrandLogo size={22} className="shadow-none" />;
 
 export async function Sidebar({ user }: { user: User }) {
   const [workspace, workspaces] = await Promise.all([currentWorkspace(user.id), listWorkspaces(user.id)]);

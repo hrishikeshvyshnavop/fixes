@@ -62,10 +62,18 @@ export default async function WidgetAuthPage({ searchParams }: { searchParams: P
       <span className="font-medium text-foreground">{project.name}</span> can comment.
     </p>
   );
-  const googleFailed = one(sp.error) === "google_failed" && (
+  const errs = ([] as (string | undefined)[]).concat(sp.error);
+  const googleFailed = errs.includes("account_not_linked") ? (
     <p role="alert" className="text-destructive">
-      Google sign-in didn&apos;t complete. Please try again.
+      This email already has a Fixes account that signs in with a password. Open Fixes, log in with your email and password, then
+      try again.
     </p>
+  ) : (
+    errs.includes("google_failed") && (
+      <p role="alert" className="text-destructive">
+        Google sign-in didn&apos;t complete. Please try again.
+      </p>
+    )
   );
 
   let user;

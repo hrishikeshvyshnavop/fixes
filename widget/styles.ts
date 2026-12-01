@@ -722,8 +722,9 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .wl-icons { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; color: var(--muted-foreground); }
 .wl-feat { display: flex; opacity: .8; }
 .wl-feat svg { width: 18px; height: 18px; }
-.wl-logo { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 4px; border-radius: 22px 22px 22px 7px;
-  background: var(--dk-fg); color: var(--dk-bg); font-size: 19px; font-weight: 700; box-shadow: 0 0 0 6px rgb(var(--dk-ink) / .06); }
+.wl-logo { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 4px; border-radius: 11px;
+  background: var(--dk-fg); color: var(--dk-bg); box-shadow: 0 0 0 6px rgb(var(--dk-ink) / .06); }
+.wl-logo svg { width: 27px; height: 27px; color: var(--dk-bg) !important; }
 .wl-title { font-size: 16px; font-weight: 600; color: var(--foreground); letter-spacing: -.01em; }
 .wl-sub { margin-top: 3px; font-size: 14px; color: var(--muted-foreground); }
 .wl-cta { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 38px; margin-top: 16px; border: 0; border-radius: 8px;

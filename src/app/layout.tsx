@@ -1,4 +1,5 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { BRAND } from "@/lib/brand";
 import { Geist, Geist_Mono } from "next/font/google";
 import Script from "next/script";
 import { themeScript } from "./theme-toggle";
@@ -7,9 +8,39 @@ import "./globals.css";
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
+// Absolute base for social images and canonical links: APP_URL, else Vercel's production domain.
+const siteUrl =
+  process.env.APP_URL?.trim().replace(/\/+$/, "") ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : "http://localhost:3000");
+
+// Favicon, app icons and the share image come from app/icon.svg, favicon.ico, apple-icon.png,
+// opengraph-image.tsx, twitter-image.tsx and manifest.ts (see src/lib/brand.ts for the mark).
 export const metadata: Metadata = {
-  title: "Fixes · Website feedback",
-  description: "Collect pinned, visual feedback on any website.",
+  metadataBase: new URL(siteUrl),
+  applicationName: BRAND.name,
+  title: { default: `${BRAND.name} · Website feedback`, template: `%s · ${BRAND.name}` },
+  description: BRAND.description,
+  keywords: ["website feedback", "visual feedback", "design review", "QA", "bug reporting", "comments on website"],
+  openGraph: {
+    type: "website",
+    siteName: BRAND.name,
+    title: `${BRAND.name} · ${BRAND.tagline}`,
+    description: BRAND.description,
+    url: "/",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: `${BRAND.name} · ${BRAND.tagline}`,
+    description: BRAND.description,
+  },
+  appleWebApp: { title: BRAND.name, statusBarStyle: "black-translucent" },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+  ],
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

@@ -8,6 +8,9 @@ export default auth.middleware({
   publicRoutes: ["/login", "/signup", "/invite", "/widget/auth", "/api/widget", "/api/mcp", "/api/avatars", "/widget.js", "/demo.html"],
 });
 
+// Icons, the web manifest and social share images must load signed out (browsers, Slack, X… fetch them anonymously).
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: [
+    "/((?!_next/static|_next/image|favicon\.ico|icon\.svg|apple-icon\.png|icon-192\.png|icon-512\.png|icon-maskable-512\.png|opengraph-image|twitter-image|manifest\.webmanifest|robots\.txt|sitemap\.xml).*)",
+  ],
 };

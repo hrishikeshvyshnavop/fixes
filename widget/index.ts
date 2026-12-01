@@ -540,6 +540,9 @@ const THREAD_PARAM = "fixes_thread";
     return { x: c.pageX - scrollX, y: c.pageY - scrollY };
   }
 
+  /** How far a pin has gone past the top/bottom of the screen: the open card moves by the same amount, so it scrolls away with it. */
+  const offscreenBy = (y: number) => (y < 0 ? y : y > innerHeight ? y - innerHeight : 0);
+
   function placeCard(card: HTMLElement, x: number, y: number) {
     const W = Math.min(340, innerWidth - 16);
     const H = card.offsetHeight || 300;
@@ -554,7 +557,7 @@ const THREAD_PARAM = "fixes_thread";
     if (tb && left < tb.right && left + W > tb.left && top < tb.bottom && top + H > tb.top)
       top = tb.top > innerHeight / 2 ? Math.max(8, tb.top - H - 8) : Math.min(innerHeight - H - 8, tb.bottom + 8);
     card.style.left = `${left}px`;
-    card.style.top = `${top}px`;
+    card.style.top = `${top + offscreenBy(y)}px`;
   }
 
   // ---------- move a pin to another element ----------
@@ -939,6 +942,13 @@ const THREAD_PARAM = "fixes_thread";
     if (accountMenu || reactFor) {
       accountMenu = false;
       reactFor = null;
+      render();
+    }
+    // Clicking anywhere on the page closes the open comment, and an unsent new one with nothing typed.
+    if (!commenting && !inspecting && (activeId || (draft && !(texts.new ?? "").trim()))) {
+      activeId = null;
+      editing = null;
+      if (draft && !(texts.new ?? "").trim()) draft = null;
       render();
     }
     if (inspecting) {
@@ -2266,7 +2276,7 @@ const THREAD_PARAM = "fixes_thread";
       h(
         "div",
         { className: "wl-hero" },
-        h("div", { className: "wl-icons", "aria-hidden": "true" }, ...feats.slice(0, 3).map(feat), h("span", { className: "wl-logo" }, "F"), ...feats.slice(3).map(feat)),
+        h("div", { className: "wl-icons", "aria-hidden": "true" }, ...feats.slice(0, 3).map(feat), h("span", { className: "wl-logo" }, icon("logo")), ...feats.slice(3).map(feat)),
         h("b", { className: "wl-title" }, "Fixes"),
         h("span", { className: "wl-sub" }, joining ? "You've been given a link to join this site." : "Comments, inspect, and more."),
         h(
@@ -3032,7 +3042,8 @@ const THREAD_PARAM = "fixes_thread";
       if (boxPos) {
         const r = cardEl.el.getBoundingClientRect();
         cardEl.el.style.left = `${clamp(boxPos.left, 8, innerWidth - r.width - 8)}px`;
-        cardEl.el.style.top = `${clamp(boxPos.top, 8, innerHeight - Math.min(r.height, 120) - 8)}px`;
+        const shift = offscreenBy(pinPoint(cardEl.c).y); // a box dragged aside still leaves with its pin
+        cardEl.el.style.top = `${clamp(boxPos.top, 8, innerHeight - Math.min(r.height, 120) - 8) + shift}px`;
       } else {
         const p = pinPoint(cardEl.c);
         placeCard(cardEl.el, p.x, p.y);

@@ -1,3 +1,4 @@
+import { LOGO_PATH, LOGO_VIEWBOX } from "../src/lib/brand";
 // Small stroke icons (24×24 grid, currentColor), injected as static markup.
 const svg = (body: string, size = 16) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -22,6 +23,7 @@ export const ICON = {
   eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
   eyeOff: svg('<path d="M9.9 4.24A9 9 0 0 1 12 4c6.5 0 10 8 10 8a17 17 0 0 1-2.16 3.19M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>'),
   check: svg('<path d="M20 6 9 17l-5-5"/>'),
+  logo: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${LOGO_VIEWBOX}" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="${LOGO_PATH}"/></svg>`,
   chevronDown: svg('<path d="m6 9 6 6 6-6"/>'),
   checkCircle: svg('<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>'),
   circle: svg('<circle cx="12" cy="12" r="10"/>'),

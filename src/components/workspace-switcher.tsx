@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { Check, ChevronsUpDown, Loader2, Settings, Users } from "lucide-react";
 import { switchWorkspace } from "@/app/settings-actions";
+import { Logo } from "./logo";
 
 type Ws = { id: string; name: string; slug: string; role: "owner" | "member" };
 
@@ -84,7 +85,7 @@ export function WorkspaceSwitcher({ current, workspaces }: { current: Ws | null;
           open ? "bg-sidebar-accent" : ""
         }`}
       >
-        {current ? <Tile ws={current} /> : <Tile ws={{ id: "fixes", name: "F" }} />}
+        {current ? <Tile ws={current} /> : <Logo size={22} className="shadow-none" />}
         <span className="truncate">{name}</span>
         <ChevronsUpDown size={14} className="shrink-0 text-muted-foreground" />
       </button>
