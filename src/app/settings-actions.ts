@@ -2,10 +2,28 @@
 
 import { and, eq, ne } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { getDb, schema } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { mergePrefs, type Prefs } from "@/lib/preferences";
-import { COMPANY_SIZES, JOB_ROLES, SLUG_RE, currentWorkspace } from "@/lib/workspaces";
+import { COMPANY_SIZES, JOB_ROLES, SLUG_RE, WORKSPACE_COOKIE, currentWorkspace, listWorkspaces } from "@/lib/workspaces";
+
+/** Switch to another workspace the person belongs to, then land on its inbox. */
+export async function switchWorkspace(workspaceId: string) {
+  const user = await requireUser();
+  const mine = await listWorkspaces(user.id);
+  if (!mine.some((w) => w.id === workspaceId)) return;
+  (await cookies()).set(WORKSPACE_COOKIE, workspaceId, {
+    path: "/",
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: 60 * 60 * 24 * 365,
+  });
+  revalidatePath("/", "layout");
+  redirect("/");
+}
 
 /** Save part of the person's settings (shared with the widget). Returns the full, validated set. */
 export async function savePrefs(patch: Partial<Prefs>): Promise<Prefs> {

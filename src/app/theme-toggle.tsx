@@ -56,7 +56,55 @@ export function setThemePreference(t: Theme) {
 export const readTheme = read;
 export const subscribeTheme = subscribe;
 
-export function ThemeToggle() {
+const SEGMENTS: { value: Theme; label: string; Icon: typeof SunIcon }[] = [
+  { value: "system", label: "System", Icon: MonitorIcon },
+  { value: "light", label: "Light", Icon: SunIcon },
+  { value: "dark", label: "Dark", Icon: MoonIcon },
+];
+
+/** System / Light / Dark as a row of three icons (the account menu's Theme row). `onPick` also runs on each change. */
+export function ThemeSegmented({ onPick }: { onPick?: (t: Theme) => void }) {
+  const theme = useSyncExternalStore<Theme | null>(subscribe, read, () => null);
+
+  // Track OS changes while in "system" mode.
+  useEffect(() => {
+    if (theme !== "system") return;
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => apply("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [theme]);
+
+  return (
+    <div role="radiogroup" aria-label="Theme" className="inline-flex items-center gap-0.5 rounded-full border border-border p-0.5">
+      {SEGMENTS.map(({ value, label, Icon }) => {
+        const on = theme === value;
+        return (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-label={label}
+            title={label}
+            onClick={() => {
+              setThemePreference(value);
+              onPick?.(value);
+            }}
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
+              on ? "bg-accent text-foreground shadow-xs ring-1 ring-border" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Icon size={13} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Cycles Dark → Light → System. `compact` is an icon-only button sized like the sidebar footer's other buttons. */
+export function ThemeToggle({ compact = false }: { compact?: boolean }) {
   // null on the server / first paint, so the label doesn't mismatch during hydration.
   const theme = useSyncExternalStore<Theme | null>(subscribe, read, () => null);
   const setTheme = (t: Theme) => {
@@ -91,10 +139,14 @@ export function ThemeToggle() {
       }}
       title={`Theme: ${label} (click for ${next})`}
       aria-label={`Theme: ${label}. Switch to ${next}`}
-      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-sidebar-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+      className={
+        compact
+          ? "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+          : "inline-flex h-7 items-center gap-1.5 rounded-full border border-sidebar-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+      }
     >
-      <Icon size={13} />
-      <span className={theme ? "" : "invisible"}>{label}</span>
+      <Icon size={compact ? 14 : 13} />
+      {!compact && <span className={theme ? "" : "invisible"}>{label}</span>}
     </button>
   );
 }

@@ -1,18 +1,19 @@
 import Link from "next/link";
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { User } from "@/db/schema";
-import { logout } from "@/app/auth-actions";
 import { hue } from "@/lib/ui";
 import { Avatar } from "./feedback";
 import { ThemeToggle } from "@/app/theme-toggle";
 import { InstallWidgetLink, NewProjectButton, SidebarNav } from "./sidebar-nav";
 import { ownedProjects, pendingInvitesFor } from "@/lib/queries";
 import { emailVerified } from "@/lib/auth";
-import { currentWorkspace } from "@/lib/workspaces";
+import { currentWorkspace, inWorkspace, listWorkspaces } from "@/lib/workspaces";
+import { WorkspaceSwitcher } from "./workspace-switcher";
+import { AccountMenu } from "./account-menu";
 import { Notifications } from "./notifications";
 
-async function loadProjects(userId: string) {
+async function loadProjects(userId: string, workspaceId: string | undefined) {
   const db = await getDb();
   const { projects, comments, projectMembers } = schema;
   return db
@@ -27,7 +28,7 @@ async function loadProjects(userId: string) {
     .from(projects)
     .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
     .leftJoin(comments, eq(comments.projectId, projects.id))
-    .where(eq(projectMembers.userId, userId))
+    .where(and(eq(projectMembers.userId, userId), inWorkspace(workspaceId)))
     .groupBy(projects.id)
     .orderBy(asc(projects.createdAt));
 }
@@ -41,13 +42,14 @@ function Logo() {
 }
 
 export async function Sidebar({ user }: { user: User }) {
-  const [rows, invitable, pending, verified, workspace] = await Promise.all([
-    loadProjects(user.id),
+  const [workspace, workspaces] = await Promise.all([currentWorkspace(user.id), listWorkspaces(user.id)]);
+  const [rows, invitable, pending, verified] = await Promise.all([
+    loadProjects(user.id, workspace?.id),
     ownedProjects(user.id),
     pendingInvitesFor(user.email),
     emailVerified(),
-    currentWorkspace(user.id),
   ]);
+  const ws = (w: { id: string; name: string; slug: string; role: "owner" | "member" }) => ({ id: w.id, name: w.name, slug: w.slug, role: w.role });
   const invites = pending.map((i) => ({
     id: i.id,
     role: i.role,
@@ -60,12 +62,9 @@ export async function Sidebar({ user }: { user: User }) {
 
   return (
     <aside className="hidden w-[248px] shrink-0 flex-col md:flex">
-      <div className="flex h-14 items-center justify-between px-4">
-        <Link href="/" className="flex min-w-0 items-center gap-2 rounded-md text-sm font-semibold" title={workspace ? `${workspace.name} · Fixes` : "Fixes"}>
-          <Logo />
-          <span className="truncate">{workspace?.name ?? "Fixes"}</span>
-        </Link>
-        <div className="flex items-center gap-1.5">
+      <div className="flex h-14 items-center justify-between gap-2 px-4">
+        <WorkspaceSwitcher current={workspace ? ws(workspace) : null} workspaces={workspaces.map(ws)} />
+        <div className="flex shrink-0 items-center gap-1.5">
           <Notifications invites={invites} verified={verified} email={user.email} />
           <NewProjectButton />
         </div>
@@ -75,33 +74,7 @@ export async function Sidebar({ user }: { user: User }) {
 
       <div className="space-y-2 border-t border-sidebar-border px-3 pt-3 pb-3">
         <InstallWidgetLink projectIds={projects.map((p) => p.id)} />
-        <div className="flex items-center gap-1">
-          <Link
-            href="/settings/profile"
-            title="Profile & settings"
-            className="group flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 transition-colors hover:bg-sidebar-accent"
-          >
-            <Avatar name={user.name} src={user.avatarUrl} size={24} />
-            <div className="min-w-0 flex-1 leading-tight">
-              <div className="truncate text-[13px] font-medium group-hover:text-sidebar-accent-foreground">{user.name}</div>
-              <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
-            </div>
-          </Link>
-          <form action={logout}>
-            <button
-              title="Sign out"
-              aria-label="Sign out"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-            >
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
-              </svg>
-            </button>
-          </form>
-        </div>
-        <div className="px-1">
-          <ThemeToggle />
-        </div>
+        <AccountMenu name={user.name} email={user.email} avatar={<Avatar name={user.name} src={user.avatarUrl} size={24} />} />
       </div>
     </aside>
   );

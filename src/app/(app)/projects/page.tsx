@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { hue, shortDate } from "@/lib/ui";
 import { requireUser } from "@/lib/auth";
+import { currentWorkspace, inWorkspace } from "@/lib/workspaces";
 import { TYPE_META, isProjectType } from "@/lib/project-types";
 import { Swatch } from "@/components/sidebar-nav";
 import { BoxIcon, PlusIcon } from "@/components/icons";
@@ -11,6 +12,7 @@ import { EmptyState, PanelHeader, button } from "@/components/feedback";
 export default async function Projects() {
   const user = await requireUser();
   const db = await getDb();
+  const workspace = await currentWorkspace(user.id);
   const { projects, comments, projectMembers } = schema;
   const rows = await db
     .select({
@@ -30,7 +32,7 @@ export default async function Projects() {
     .from(projects)
     .innerJoin(projectMembers, eq(projectMembers.projectId, projects.id))
     .leftJoin(comments, eq(comments.projectId, projects.id))
-    .where(eq(projectMembers.userId, user.id))
+    .where(and(eq(projectMembers.userId, user.id), inWorkspace(workspace?.id)))
     .groupBy(projects.id, projectMembers.role)
     .orderBy(desc(projects.createdAt));
 

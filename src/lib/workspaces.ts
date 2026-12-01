@@ -1,13 +1,17 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { cookies } from "next/headers";
+import { and, asc, eq, isNull, or, type SQL } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import type { Role, User, Workspace } from "@/db/schema";
 
 export { COMPANY_SIZES, JOB_ROLES, SLUG_RE, slugify } from "@/lib/onboarding";
 
-/** The workspace the user works in: the first one they own, else the first one they joined. Cached per request. */
-export const currentWorkspace = cache(async (userId: string): Promise<(Workspace & { role: Role }) | null> => {
+/** Cookie holding the workspace the person last switched to. */
+export const WORKSPACE_COOKIE = "fixes_ws";
+
+/** Every workspace the user belongs to, oldest membership first. Cached per request. */
+export const listWorkspaces = cache(async (userId: string): Promise<(Workspace & { role: Role })[]> => {
   const db = await getDb();
   const rows = await db
     .select({ workspace: schema.workspaces, role: schema.workspaceMembers.role })
@@ -15,9 +19,27 @@ export const currentWorkspace = cache(async (userId: string): Promise<(Workspace
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.workspaceMembers.workspaceId))
     .where(eq(schema.workspaceMembers.userId, userId))
     .orderBy(asc(schema.workspaceMembers.createdAt));
-  const pick = rows.find((r) => r.role === "owner") ?? rows[0];
-  return pick ? { ...pick.workspace, role: pick.role } : null;
+  return rows.map((r) => ({ ...r.workspace, role: r.role }));
 });
+
+/**
+ * The workspace the user works in: the one they switched to (if they still belong to it),
+ * else the first one they own, else the first one they joined. Cached per request.
+ */
+export const currentWorkspace = cache(async (userId: string): Promise<(Workspace & { role: Role }) | null> => {
+  const rows = await listWorkspaces(userId);
+  const chosen = (await cookies()).get(WORKSPACE_COOKIE)?.value;
+  return rows.find((w) => w.id === chosen) ?? rows.find((w) => w.role === "owner") ?? rows[0] ?? null;
+});
+
+/**
+ * Limits a projects query to one workspace. Projects from before workspaces existed (no workspace yet)
+ * show up everywhere so nothing goes missing. No workspace → no limit.
+ */
+export function inWorkspace(workspaceId: string | undefined | null): SQL | undefined {
+  if (!workspaceId) return undefined;
+  return or(eq(schema.projects.workspaceId, workspaceId), isNull(schema.projects.workspaceId));
+}
 
 /**
  * Where a signed-in user who hasn't finished onboarding should go, or null when they're done.

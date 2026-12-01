@@ -159,6 +159,8 @@ svg { display: block; flex-shrink: 0; }
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; }
 .card-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--border); }
 .card-head .title { font-weight: 500; font-size: 13px; margin-right: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.card-head .author { display: inline-flex; flex-shrink: 0; }
+.card-head .author .avatar { width: 20px; height: 20px; font-size: 9px; }
 .card-body { overflow-y: auto; padding: 4px 0; flex: 1; min-height: 0; }
 .card-foot { border-top: 1px solid var(--border); padding: 10px; }
 .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 500;
@@ -736,19 +738,14 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 @keyframes fx-spin { to { transform: rotate(360deg); } }
 .kbds { display: inline-flex; gap: 4px; margin-left: auto; }
 .cmd-item .ext { margin-left: auto; display: flex; }
-.cmd-value { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted-foreground); font-size: 12.5px; }
-.cmd-value svg { width: 14px; height: 14px; transition: transform .18s ease; }
-.cmd-value.open svg { transform: rotate(180deg); }
-.cmd-dd { margin: 2px 6px 6px 36px; padding: 4px; border-radius: 10px; background: rgb(var(--dk-ink) / .04); border: 1px solid rgb(var(--dk-ink) / .08);
-  animation: fx-pop .16s ease-out both; }
-.cmd-dd-opt { display: flex; width: 100%; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: 0; border-radius: 7px;
-  background: transparent; color: var(--foreground); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-.cmd-dd-opt svg { width: 15px; height: 15px; color: var(--muted-foreground); }
-.cmd-dd-opt .label { flex: 1; }
-.cmd-dd-opt:hover { background: rgb(var(--dk-ink) / .07); }
-.cmd-dd-opt.on, .cmd-dd-opt.on svg { color: var(--foreground); }
-.cmd-dd-opt.on > svg:last-child { color: #3b82f6; }
-@media (prefers-reduced-motion: reduce) { .cmd-dd { animation: none; } .cmd-value svg { transition: none; } }
+/* Theme row: Auto / Light / Dark as three round icon buttons in a pill */
+.theme-seg { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; padding: 2px; border-radius: 999px; border: 1px solid rgb(var(--dk-ink) / .14); }
+.theme-seg-opt { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 999px;
+  background: transparent; color: var(--muted-foreground); cursor: pointer; transition: background-color .12s, color .12s; }
+.theme-seg-opt svg { width: 13px; height: 13px; color: inherit !important; }
+.theme-seg-opt:hover { color: var(--foreground); }
+.theme-seg-opt.on { background: rgb(var(--dk-ink) / .12); color: var(--foreground); box-shadow: inset 0 0 0 1px rgb(var(--dk-ink) / .16); }
+.theme-seg-opt:focus-visible { outline: 2px solid rgb(var(--dk-ink) / .4); outline-offset: 1px; }
 .cmd-item .ext svg { width: 14px; height: 14px; }
 .cmd-item .kbds + .ext { margin-left: 0; }
 

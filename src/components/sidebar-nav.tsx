@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreditCard, Gauge, Plug, Settings, UserPlus, Users } from "lucide-react";
+import { CreditCard, Gauge, Plug, UserPlus, Users } from "lucide-react";
 import { InviteButton, type InvitableProject } from "./invite-dialog";
 import { useState } from "react";
 import { ProjectIcon } from "./project-icon";
@@ -158,9 +158,6 @@ export function SidebarNav({
         </Item>
         <Item href="/workspace/billing" icon={<CreditCard size={16} strokeWidth={1.75} />}>
           Billing
-        </Item>
-        <Item href="/settings" icon={<Settings size={16} strokeWidth={1.75} />}>
-          Settings
         </Item>
       </Section>
     </nav>

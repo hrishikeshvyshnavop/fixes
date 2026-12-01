@@ -130,7 +130,6 @@ const THREAD_PARAM = "fixes_thread";
   let accountMenu = false; // the docked pill's menu panel
   let menuQuery = "";
   let menuIndex = 0;
-  let themeMenu = false; // the Appearance dropdown inside the Toolbar menu
   // Share view inside the menu panel.
   type Access = {
     members: { id: string; name: string; email: string; avatarUrl: string | null; role: "owner" | "member" }[];
@@ -1073,7 +1072,6 @@ const THREAD_PARAM = "fixes_thread";
   function toggleCommenting() {
     if (!me) {
       accountMenu = !accountMenu;
-      themeMenu = false;
       menuView = "actions";
       inbox = inspecting = false;
       inspected = null;
@@ -1546,6 +1544,8 @@ const THREAD_PARAM = "fixes_thread";
         h(
           "div",
           { className: "title" },
+          // Who posted it, where the priority chip used to be.
+          h("span", { className: "author", title: t.authorName }, avatar(t.authorName, 20, t.authorAvatarUrl)),
           h("span", { className: "mono" }, label(t)),
           t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
         ),
@@ -1775,34 +1775,39 @@ const THREAD_PARAM = "fixes_thread";
     ["dark", "Dark", "moon"],
   ];
   function setTheme(next: Theme) {
-    themeMenu = false;
     if (me) return savePrefs({ theme: next === "auto" ? "system" : next }); // synced to the account
     theme = next;
     store.set(THEME_KEY, theme === "auto" ? null : theme);
     applyTheme();
     render();
   }
-  // Opens a small Auto / Light / Dark dropdown; the menu stays open so the change is visible straight away.
+  // Theme row: Auto / Light / Dark as three icons on the right (like Vercel's account menu).
+  // Clicking the row itself (or Enter from the search box) steps to the next one.
   function themeItem(): MenuItem {
-    const [, name, ic] = THEMES.find(([t]) => t === theme)!;
-    return { id: "theme", label: "Appearance", value: name, icon: ic, run: () => ((themeMenu = !themeMenu), render()) };
+    const i = THEMES.findIndex(([t]) => t === theme);
+    return { id: "theme", label: "Theme", value: THEMES[i][1], icon: THEMES[i][2], run: () => setTheme(THEMES[(i + 1) % THEMES.length][0]) };
   }
-  /** The Appearance item's trailing value + chevron, and its dropdown when open. */
+  /** The Theme row's inline switch. */
   const themeValue = (i: MenuItem) =>
-    i.value !== undefined && h("span", { className: `cmd-value ${themeMenu ? "open" : ""}` }, i.value, icon("chevronDown"));
-  const themeDropdown = (i: MenuItem) =>
-    i.id === "theme" &&
-    themeMenu &&
+    i.value !== undefined &&
     h(
-      "div",
-      { className: "cmd-dd", role: "listbox", "aria-label": "Appearance" },
+      "span",
+      { className: "theme-seg", role: "radiogroup", "aria-label": "Theme" },
       ...THEMES.map(([t, text, ic]) =>
         h(
           "button",
-          { className: `cmd-dd-opt ${t === theme ? "on" : ""}`, role: "option", "aria-selected": t === theme ? "true" : "false", onclick: () => setTheme(t) },
+          {
+            className: `theme-seg-opt ${t === theme ? "on" : ""}`,
+            role: "radio",
+            "aria-checked": t === theme ? "true" : "false",
+            "aria-label": text,
+            title: text,
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              if (t !== theme) setTheme(t);
+            },
+          },
           icon(ic),
-          h("span", { className: "label" }, text),
-          t === theme && icon("check"),
         ),
       ),
     );
@@ -2285,14 +2290,14 @@ const THREAD_PARAM = "fixes_thread";
         ...items.map((i) =>
           h(
             "button",
-            { className: "cmd-item", onclick: i.run, ...(i.value !== undefined ? { "aria-haspopup": "listbox", "aria-expanded": themeMenu ? "true" : "false" } : {}) },
+            { className: "cmd-item", onclick: i.run },
             icon(i.icon),
             h("span", { className: "label" }, i.label),
             themeValue(i),
             kbdCaps(i.kbd),
             i.ext && h("span", { className: "ext" }, icon("external")),
           ),
-        ).flatMap((b, j) => [b, themeDropdown(items[j]) || ""]),
+        ),
       ),
     );
   }
@@ -2372,12 +2377,11 @@ const THREAD_PARAM = "fixes_thread";
             "div",
             { className: "cmd-group" },
             h("div", { className: "cmd-title" }, g.title),
-            ...g.items.flatMap((i) => {
+            ...g.items.map((i) => {
               const idx = ++n;
               const btn = h(
                 "button",
                 {
-                  ...(i.value !== undefined ? { "aria-haspopup": "listbox", "aria-expanded": themeMenu ? "true" : "false" } : {}),
                   className: `cmd-item ${idx === menuIndex ? "sel" : ""} ${i.danger ? "danger" : ""}`,
                   onmouseenter: () => {
                     if (menuIndex === idx) return;
@@ -2393,7 +2397,7 @@ const THREAD_PARAM = "fixes_thread";
                 kbdCaps(i.kbd),
                 i.ext && h("span", { className: "ext" }, icon("external")),
               );
-              return [btn, themeDropdown(i) || ""];
+              return btn;
             }),
           ),
         ),
@@ -2489,7 +2493,6 @@ const THREAD_PARAM = "fixes_thread";
         : h("button", { className: "tb", title, "aria-label": title, "aria-expanded": "false", onclick }, icon(name), extra);
     const toolbarBtn = panelBtn("menu", "Toolbar", menuView === "share" ? "Share access" : menuView === "settings" ? "Settings" : "Toolbar", accountMenu, () => {
       accountMenu = !accountMenu;
-      themeMenu = false;
       menuView = "actions";
       if (accountMenu) {
         inbox = false;
