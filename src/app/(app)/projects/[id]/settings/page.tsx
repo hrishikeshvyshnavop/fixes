@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { and, asc, eq, gt, isNull } from "drizzle-orm";
 import { getDb, schema } from "@/db";
+import { ResendInvite } from "@/components/resend-invite";
 import { allowBlockedOrigin, deleteProject, removeMember, revokeInvite, setMemberRole } from "@/app/actions";
 import { getAccess } from "@/lib/auth";
 import { TYPE_META, isProjectType, supportsWidget } from "@/lib/project-types";
@@ -368,6 +369,7 @@ export default async function ProjectSettings({ params }: { params: Promise<{ id
                         <span className="inline-flex h-6 shrink-0 items-center rounded-full border border-dashed border-border px-2.5 text-xs text-muted-foreground">
                           Pending
                         </span>
+                        {isOwner && <ResendInvite projectId={id} inviteId={inv.id} email={inv.email} />}
                         <form action={revokeInvite} className="opacity-60 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                           {hidden("projectId", id)}
                           {hidden("inviteId", inv.id)}
@@ -376,7 +378,7 @@ export default async function ProjectSettings({ params }: { params: Promise<{ id
                       </li>
                     ))}
                   </ul>
-                  <p className="mt-2 text-xs text-muted-foreground">Lost a link? Invite the same email again for a new one; the old link stops working.</p>
+                  <p className="mt-2 text-xs text-muted-foreground">Lost a link? Resend sends a new one; the old link stops working.</p>
                 </>
               )}
             </Card>

@@ -2353,6 +2353,24 @@ const THREAD_PARAM = "fixes_thread";
       shareResult = reset ? { ok: true, text: "New link created. The old link no longer works." } : null;
     });
 
+  const resendInvite = (email: string) =>
+    run(`resend:${email}`, async () => {
+      shareResult = null;
+      const res = await api<{ link: string; emailed: boolean }>("/api/widget/invites", {
+        method: "POST",
+        body: JSON.stringify({ key: KEY, email, url: location.href }),
+      });
+      shareResult = res.emailed
+        ? { ok: true, text: `Invite sent again to ${email}.` }
+        : { ok: true, text: `Email isn't set up on this Fixes server. Send ${email} this link:`, link: res.link };
+      await loadAccess();
+    }).then(() => {
+      if (errors[`resend:${email}`]) {
+        shareResult = { ok: false, text: errors[`resend:${email}`] };
+        render();
+      }
+    });
+
   const revokeInvite = (id: string, email: string) =>
     run(`revoke:${id}`, async () => {
       await api(`/api/widget/invites?key=${encodeURIComponent(KEY!)}&id=${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -2518,6 +2536,16 @@ const THREAD_PARAM = "fixes_thread";
                 h("span", { className: "avatar ghost" }, icon("mail")),
                 h("div", { className: "grow" }, h("b", {}, i.email), h("span", {}, `Invite sent · ${expires(i.expiresAt)}`)),
                 h("span", { className: "role pending" }, "Pending"),
+                h(
+                  "button",
+                  {
+                    className: "share-resend",
+                    title: `Email ${i.email} a new invite (the old link stops working)`,
+                    disabled: !!busy[`resend:${i.email}`],
+                    onclick: () => resendInvite(i.email),
+                  },
+                  busy[`resend:${i.email}`] ? "Sending…" : "Resend",
+                ),
                 i.canRevoke && iconBtn("trash", `Revoke invite for ${i.email}`, () => revokeInvite(i.id, i.email), "danger revoke"),
               ),
             ),

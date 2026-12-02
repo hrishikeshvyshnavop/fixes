@@ -46,7 +46,15 @@ export function POST(req: Request) {
     for (const k of [...page.searchParams.keys()]) if (k.startsWith("fixes_")) page.searchParams.delete(k);
     page.searchParams.set("fixes_invite", "1");
 
-    const res = await createProjectInvite({ projectId: project.id, email, role: "member", invitedBy: user.id });
+    // Sending again (Resend) keeps the pending invite's role; only owners can (re)issue owner invites.
+    const [prev] = await getDb().then((db) =>
+      db
+        .select({ role: schema.invites.role })
+        .from(schema.invites)
+        .where(and(eq(schema.invites.projectId, project.id), eq(schema.invites.email, email), isNull(schema.invites.acceptedAt))),
+    );
+    const role = prev?.role === "owner" && user.role === "owner" ? "owner" : "member";
+    const res = await createProjectInvite({ projectId: project.id, email, role, invitedBy: user.id });
     if ("error" in res) throw new ApiError(409, res.error);
     const mail = await sendSiteInviteEmail({
       to: email,

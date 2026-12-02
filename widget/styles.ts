@@ -694,6 +694,10 @@ button.stack > span:last-child svg { margin-left: 6px; width: 15px; height: 15px
 .share-invite .share-input:focus { box-shadow: none; }
 .share-send { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 7px; cursor: pointer;
   background: var(--dk-fg); color: var(--dk-bg); font: inherit; font-size: 13px; font-weight: 500; transition: opacity .12s; }
+.share-resend { height: 24px; padding: 0 8px; border: 1px solid rgb(var(--dk-ink) / .14); border-radius: 6px; background: transparent;
+  color: var(--foreground); font: inherit; font-size: 11.5px; cursor: pointer; flex-shrink: 0; }
+.share-resend:hover { background: rgb(var(--dk-ink) / .06); }
+.share-resend:disabled { opacity: .5; cursor: default; }
 .share-send:disabled { background: rgb(var(--dk-ink) / .1); color: var(--muted-foreground); cursor: default; }
 .share-send .spin { width: 12px; height: 12px; }
 .share-body .share-hint { margin: 8px 2px 0; }

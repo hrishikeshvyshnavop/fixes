@@ -279,6 +279,35 @@ export async function createInvites(_prev: InviteBatchState, fd: FormData): Prom
   return { results };
 }
 
+export type ResendState = { ok?: string; error?: string; link?: string } | undefined;
+
+/** Send a pending invite again: a fresh link (the old one stops working) and a new email, same role. */
+export async function resendInvite(_prev: ResendState, fd: FormData): Promise<ResendState> {
+  const projectId = field(fd, "projectId");
+  let user, project;
+  try {
+    ({ user, project } = await requireOwner(projectId));
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+  const db = await getDb();
+  const [inv] = await db
+    .select({ email: schema.invites.email, role: schema.invites.role })
+    .from(schema.invites)
+    .where(and(eq(schema.invites.id, field(fd, "inviteId")), eq(schema.invites.projectId, projectId), isNull(schema.invites.acceptedAt)));
+  if (!inv) return { error: "This invite no longer exists. Refresh the page." };
+
+  const res = await issueInvite({ projectId, email: inv.email, role: inv.role, invitedBy: user.id, origin: (await getAppUrl()).url });
+  if ("error" in res) return { error: `${inv.email} is already a member.` };
+  revalidatePath(`/projects/${projectId}/settings`);
+  const mail = await sendEmail({
+    to: inv.email,
+    replyTo: user.email,
+    ...inviteEmail({ inviter: user.name, role: inv.role, invites: [{ projectName: project.name, link: res.link }], days: INVITE_DAYS }),
+  });
+  return mail.sent ? { ok: "Sent" } : { ok: "New link created; email isn't set up, so copy it", link: res.link };
+}
+
 export async function revokeInvite(fd: FormData) {
   const projectId = field(fd, "projectId");
   await requireOwner(projectId);
