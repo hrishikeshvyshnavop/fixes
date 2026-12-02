@@ -226,6 +226,10 @@ const THREAD_PARAM = "fixes_thread";
   const inspectHL = h("div", { className: "highlight pinned" });
   const hlLabel = h("div", { className: "hl-label mono" });
   const areaBox = h("div", { className: "area-box" }); // area being dragged out, or the open comment's area
+  // While commenting or inspecting, a transparent layer over the whole page takes every click, so any
+  // spot can be picked: iframes, overlays with pointer-events: none, and elements whose own handlers
+  // would swallow the click. The page element underneath is found with elementsFromPoint.
+  const catcher = h("div", { className: "catcher" });
   highlight.style.display = hlLabel.style.display = "none";
 
   // ---------- helpers ----------
@@ -853,7 +857,35 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   // ---------- picking ----------
-  const ownEvent = (e: Event) => e.composedPath().includes(host);
+  /** An event on the widget's own UI. Events on the click-catching layer count as the page's. */
+  const ownEvent = (e: Event) => {
+    const path = e.composedPath();
+    return path.includes(host) && !path.includes(catcher);
+  };
+
+  // The catcher sits over the page, so scroll whatever scrollable element is under it (inner panels
+  // don't get the wheel otherwise). With nothing to scroll, the browser scrolls the page as usual.
+  function canScroll(el: Element, dx: number, dy: number) {
+    const cs = getComputedStyle(el);
+    const y = /(auto|scroll|overlay)/.test(cs.overflowY) && (dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1);
+    const x = /(auto|scroll|overlay)/.test(cs.overflowX) && (dx < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    return (dy !== 0 && y) || (dx !== 0 && x);
+  }
+  catcher.addEventListener(
+    "wheel",
+    (e) => {
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+      const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * k;
+      const dy = (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * k;
+      for (let el = targetAt(e.clientX, e.clientY); el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+        if (!canScroll(el, dx, dy)) continue;
+        e.preventDefault();
+        el.scrollBy({ left: dx, top: dy });
+        return;
+      }
+    },
+    { passive: false },
+  );
   const editable = (el: EventTarget | null) =>
     el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 
@@ -1036,6 +1068,11 @@ const THREAD_PARAM = "fixes_thread";
       e.preventDefault();
       e.stopPropagation();
     }
+  }
+  // Keep pointer events from the page too, so its dialogs and menus don't take a pick as an
+  // "outside click" and close. (No preventDefault: that would cancel the mouse events above.)
+  function isolate(e: Event) {
+    if ((commenting || inspecting) && !ownEvent(e)) e.stopPropagation();
   }
 
   // Select text on the page → a "Comment" bubble appears above it.
@@ -2953,7 +2990,8 @@ const THREAD_PARAM = "fixes_thread";
     const before = collectOpenPanels();
     const stillLeaving = Array.from(root.querySelectorAll<HTMLElement>(".leave"));
     hideTip();
-    root.replaceChildren(areaBox); // first, so pins and cards sit above the outlined area
+    // First, so pins, cards and the toolbar sit above the click-catching layer and the outlined area.
+    root.replaceChildren(...(commenting || inspecting ? [catcher, areaBox] : [areaBox]));
     nowOpen = new Set();
     pinEls = [];
     cardEl = null;
@@ -3139,12 +3177,15 @@ const THREAD_PARAM = "fixes_thread";
   };
 
   // ---------- wiring ----------
-  document.addEventListener("mousemove", onMove, true);
-  document.addEventListener("click", onClick, true);
-  document.addEventListener("mousedown", onAreaDown, true);
-  document.addEventListener("mousedown", swallow, true);
-  document.addEventListener("mouseup", onAreaUp, true);
-  document.addEventListener("mouseup", swallow, true);
+  // On the window, capturing, so these run before any of the page's own handlers.
+  addEventListener("mousemove", onMove, true);
+  addEventListener("click", onClick, true);
+  addEventListener("mousedown", onAreaDown, true);
+  addEventListener("mousedown", swallow, true);
+  addEventListener("mouseup", onAreaUp, true);
+  addEventListener("mouseup", swallow, true);
+  addEventListener("pointerdown", isolate, true);
+  addEventListener("pointerup", isolate, true);
   document.addEventListener("mouseup", onMouseUp);
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("keydown", onKey, true);

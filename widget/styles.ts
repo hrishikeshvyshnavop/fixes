@@ -133,6 +133,7 @@ svg { display: block; flex-shrink: 0; }
 .hl-label { position: fixed; pointer-events: none; display: flex; gap: 6px; align-items: center; max-width: 360px; padding: 2px 7px;
   border-radius: 5px; background: var(--info); color: #fff; font-size: 11px; line-height: 18px; white-space: nowrap; overflow: hidden; }
 .hl-label .dim { opacity: .75; }
+.catcher { position: fixed; inset: 0; background: transparent; cursor: crosshair; }
 .area-box { position: fixed; display: none; pointer-events: none; border: 2px dashed var(--info); border-radius: 4px;
   background: color-mix(in srgb, var(--info) 10%, transparent); }
 .hint { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center;
