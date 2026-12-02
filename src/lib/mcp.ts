@@ -372,6 +372,86 @@ const TOOLS: Tool[] = [
   },
 ];
 
+// ---------- commit / push requests from the widget toolbar ----------
+
+const ACTION_TEXT = { commit: "Commit the current changes", push: "Push the committed changes", commit_push: "Commit the current changes, then push" };
+
+TOOLS.push(
+  {
+    name: "list_agent_requests",
+    title: "List commit/push requests",
+    description:
+      "Requests your team sent from the Fixes widget toolbar asking you to commit and/or push the work in this repository " +
+      "(action: commit, push or commit_push, with an optional message to use for the commit). Check this after fixing feedback. " +
+      "Before acting, mark a request in_progress with complete_agent_request; when finished, mark it done (with the commit hash / " +
+      "branch) or failed (with the reason). Follow your usual rules for git: if your user hasn't allowed committing or pushing, ask them first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Project id, name or prefix. Omit for all your projects." },
+        status: { type: "string", enum: ["pending", "in_progress", "done", "failed", "all"], default: "pending" },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    async run(args, user) {
+      const mine = args.project ? [await findProject(user, str(args.project, 200))] : await memberProjects(user.id);
+      if (!mine.length) return text({ requests: [] });
+      const db = await getDb();
+      const status = str(args.status, 20) || "pending";
+      const ar = schema.agentRequests;
+      const where = [inArray(ar.projectId, mine.map((p) => p.id))];
+      if (status !== "all") where.push(eq(ar.status, status as "pending"));
+      const rows = await db.select().from(ar).where(and(...where)).orderBy(asc(ar.createdAt)).limit(50);
+      return text({
+        requests: rows.map((r) => ({
+          id: r.id,
+          project: mine.find((p) => p.id === r.projectId)?.name,
+          action: r.action,
+          instruction: ACTION_TEXT[r.action],
+          message: r.message || undefined,
+          requestedBy: r.authorName,
+          status: r.status,
+          result: r.result ?? undefined,
+          createdAt: r.createdAt,
+        })),
+      });
+    },
+  },
+  {
+    name: "complete_agent_request",
+    title: "Update a commit/push request",
+    description:
+      "Report progress on a request from list_agent_requests: in_progress when you start, then done or failed. " +
+      "The result is shown to the team in the widget (e.g. 'Committed a1b2c3d on main' or why it failed).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Request id from list_agent_requests." },
+        status: { type: "string", enum: ["in_progress", "done", "failed"] },
+        result: { type: "string", description: "Commit hash, branch / remote pushed to, or the error." },
+      },
+      required: ["id", "status"],
+      additionalProperties: false,
+    },
+    annotations: { idempotentHint: true },
+    async run(args, user) {
+      const status = str(args.status, 20);
+      if (!["in_progress", "done", "failed"].includes(status)) throw new ToolError("status must be in_progress, done or failed.");
+      const mine = await memberProjects(user.id);
+      const db = await getDb();
+      const ar = schema.agentRequests;
+      const [row] = await db
+        .update(ar)
+        .set({ status: status as "done", result: str(args.result, 2000) || null, updatedAt: new Date() })
+        .where(and(eq(ar.id, str(args.id, 100)), inArray(ar.projectId, mine.map((p) => p.id).concat(""))))
+        .returning({ id: ar.id, status: ar.status, result: ar.result });
+      if (!row) throw new ToolError(`No request "${str(args.id, 100)}" in your projects. Call list_agent_requests.`);
+      return text({ ok: true, ...row });
+    },
+  },
+);
+
 async function setStatus(args: Record<string, unknown>, user: User, status: "open" | "resolved"): Promise<ToolResult> {
   const { comment: c, project } = await findComment(user, args.id);
   const db = await getDb();

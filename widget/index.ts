@@ -10,6 +10,17 @@ import { ICON, type IconName } from "./icons";
  */
 
 type Reaction = { emoji: string; count: number; mine: boolean; names: string[] };
+type AgentAction = "commit" | "push" | "commit_push";
+type AgentRequest = {
+  id: string;
+  action: AgentAction;
+  message: string;
+  status: "pending" | "in_progress" | "done" | "failed";
+  result: string | null;
+  authorName: string;
+  createdAt: string;
+  updatedAt: string;
+};
 type Attachment = { id: string; name: string; mime: string; size: number };
 /** A file picked in a comment/reply box: uploading, uploaded (id) or failed (error). */
 type Upload = { local: number; name: string; mime: string; size: number; id?: string; error?: string; preview?: string };
@@ -162,6 +173,9 @@ const THREAD_PARAM = "fixes_thread";
   const texts: Record<string, string> = {}; // unsent text per box, survives re-renders
   const errors: Record<string, string> = {};
   let busy: Record<string, boolean> = {};
+  let agentOpen = false; // the "Commit" panel (requests to the AI assistant)
+  let agentRequests: AgentRequest[] | null = null;
+  let agentTimer = 0;
   const uploads: Record<string, Upload[]> = {}; // files picked per box, survive re-renders
   let uploadSeq = 0;
   let pos = loadPos();
@@ -1123,6 +1137,7 @@ const THREAD_PARAM = "fixes_thread";
       else if (inbox && inboxSearch !== null) inboxSearch = null;
       else if (mention) mention = null;
       else if (reactFor) reactFor = null;
+      else if (agentOpen) agentOpen = false;
       else if (accountMenu && menuView !== "actions") {
         menuView = "actions";
         autofocusKey = "menu";
@@ -1168,6 +1183,7 @@ const THREAD_PARAM = "fixes_thread";
 
   function toggleInspect() {
     inspecting = !inspecting;
+    agentOpen = false;
     inspected = null;
     commenting = false;
     draft = null;
@@ -2828,6 +2844,7 @@ const THREAD_PARAM = "fixes_thread";
       menuView = "actions";
       if (accountMenu) {
         inbox = false;
+        agentOpen = false;
         inspecting = false;
         inspected = null;
       }
@@ -2845,17 +2862,25 @@ const THREAD_PARAM = "fixes_thread";
           unread ? `Comments: ${unread} unread (I)` : "Comments (I)",
           "Comments",
           inbox,
-          () => ((inbox = !inbox), (inboxSearch = null), (inboxMenu = false), (accountMenu = false), (inspecting = false), (inspected = null), render()),
+          () => ((inbox = !inbox), (inboxSearch = null), (inboxMenu = false), (accountMenu = false), (agentOpen = false), (inspecting = false), (inspected = null), render()),
           unread > 0 && h("span", { className: "ucount" }, unread > 99 ? "99+" : String(unread)),
         ) : "",
       panelBtn("inspect", "Inspect CSS (X)", "inspector", inspecting, toggleInspect),
+      panelBtn(
+        "gitCommit",
+        "Commit & push with your AI assistant",
+        "Commit",
+        agentOpen,
+        toggleAgent,
+        agentRequests?.some((r) => r.status === "pending" || r.status === "in_progress") && h("span", { className: "bdot" }),
+      ),
       toolbarBtn,
     );
     // The open panel (menu, inbox or inspector) grows out of the pill itself: same surface, the pill's
     // buttons stay where they are on its edge. Dragging its header moves the pill and panel together.
-    const panelKey = accountMenu ? "menu" : me && inbox ? "inbox" : inspecting ? "inspector" : null;
+    const panelKey = accountMenu ? "menu" : me && inbox ? "inbox" : inspecting ? "inspector" : me && agentOpen ? "agent" : null;
     if (panelKey) {
-      tb.append(panelKey === "menu" ? menuPanel() : panelKey === "inbox" ? inboxPanel() : inspectorPanel());
+      tb.append(panelKey === "menu" ? menuPanel() : panelKey === "inbox" ? inboxPanel() : panelKey === "agent" ? agentPanel() : inspectorPanel());
       tb.classList.add("expanded");
     } else {
       const p = unreadPeek();
@@ -2863,6 +2888,114 @@ const THREAD_PARAM = "fixes_thread";
     }
     if (toast) tb.append(h("div", { className: "toast", role: "status" }, toast));
     return tb;
+  }
+
+  // ---------- Commit / push: requests to the team's AI coding assistant ----------
+  // The assistant (Claude Code, Cursor, …) is connected to Fixes over MCP. It can't be called from
+  // here, so the request is queued; the assistant picks it up with list_agent_requests and reports
+  // back with complete_agent_request. While the panel is open, the list refreshes until it's settled.
+  const AGENT_LABEL: Record<AgentAction, string> = { commit: "Commit", push: "Push", commit_push: "Commit & push" };
+  const AGENT_STATUS: Record<AgentRequest["status"], string> = { pending: "Waiting for assistant", in_progress: "Working…", done: "Done", failed: "Failed" };
+  const agentBusy = () => !!agentRequests?.some((r) => r.status === "pending" || r.status === "in_progress");
+
+  async function loadAgent() {
+    if (!agentOpen || !me) {
+      clearInterval(agentTimer);
+      agentTimer = 0;
+      return;
+    }
+    try {
+      const { requests } = await api<{ requests: AgentRequest[] }>(`/api/widget/agent?key=${encodeURIComponent(KEY!)}`);
+      agentRequests = requests;
+      errors.agent = "";
+    } catch (e) {
+      errors.agent = (e as Error).message;
+    }
+    if (!agentBusy()) {
+      clearInterval(agentTimer);
+      agentTimer = 0;
+    }
+    render();
+  }
+  function pollAgent() {
+    if (!agentTimer) agentTimer = window.setInterval(loadAgent, 5000);
+  }
+  function toggleAgent() {
+    agentOpen = !agentOpen;
+    if (agentOpen) {
+      accountMenu = inbox = inspecting = false;
+      inspected = null;
+      autofocusKey = "agent";
+      loadAgent().then(() => agentBusy() && pollAgent());
+    }
+    render();
+  }
+  const sendAgent = (action: AgentAction) =>
+    run("agent", async () => {
+      const { request } = await api<{ request: AgentRequest }>("/api/widget/agent", {
+        method: "POST",
+        body: JSON.stringify({ key: KEY, action, message: (texts.agent ?? "").trim() }),
+      });
+      agentRequests = [request, ...(agentRequests ?? [])].slice(0, 8);
+      texts.agent = "";
+      flash(`${AGENT_LABEL[action]} request sent to your assistant`);
+      pollAgent();
+    });
+
+  function agentPanel() {
+    const msg = h("textarea", {
+      className: "ag-msg",
+      placeholder: "Commit message or note for the assistant (optional)",
+      "data-key": "agent",
+      rows: 2,
+    }) as HTMLTextAreaElement;
+    msg.value = texts.agent ?? "";
+    msg.addEventListener("input", () => (texts.agent = msg.value));
+    msg.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        sendAgent("commit");
+      }
+    });
+    const action = (a: AgentAction, primary = false) =>
+      h("button", { className: `ag-btn ${primary ? "primary" : ""}`, disabled: !!busy.agent, onclick: () => sendAgent(a) }, AGENT_LABEL[a]);
+    const list = agentRequests ?? [];
+    return h(
+      "div",
+      { "data-fx": "agent", className: `cmd agent dk${enter("agent")}`, role: "dialog", "aria-label": "Commit and push" },
+      h(
+        "div",
+        { className: "ag-head" },
+        h("b", {}, "Commit & push"),
+        h("span", {}, "Sends a request to the AI coding assistant connected to this project. It commits or pushes the work in its repository and reports back here."),
+      ),
+      h("div", { className: "ag-body" }, msg, h("div", { className: "ag-actions" }, action("commit", true), action("push"), action("commit_push"))),
+      errors.agent && h("div", { className: "err ag-err" }, errors.agent),
+      h("div", { className: "share-sec ag-sec" }, h("span", {}, "Recent requests")),
+      agentRequests === null
+        ? h("div", { className: "ag-empty" }, "Loading…")
+        : !list.length
+          ? h("div", { className: "ag-empty" }, "Nothing yet. Requests show up here until the assistant picks them up and reports back.")
+          : h(
+              "div",
+              { className: "ag-list" },
+              ...list.map((r) =>
+                h(
+                  "div",
+                  { className: "ag-item" },
+                  h(
+                    "div",
+                    { className: "ag-row" },
+                    h("b", {}, AGENT_LABEL[r.action]),
+                    h("span", { className: `ag-status ${r.status}` }, AGENT_STATUS[r.status]),
+                    h("span", { className: "ag-when", title: new Date(r.createdAt).toLocaleString() }, `${r.authorName.split(" ")[0]} · ${ago(r.createdAt)}`),
+                  ),
+                  r.message && h("div", { className: "ag-note" }, r.message),
+                  r.result && h("div", { className: `ag-result mono ${r.status}` }, r.result),
+                ),
+              ),
+            ),
+    );
   }
 
   // ---------- CSS inspector ----------

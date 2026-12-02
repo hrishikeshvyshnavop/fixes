@@ -129,6 +129,29 @@ export const attachments = pgTable(
   (t) => [index("attachments_comment_idx").on(t.commentId)],
 );
 
+// "Commit" / "Push" requests sent from the widget toolbar to the team's AI coding assistant. The
+// assistant picks them up over MCP (list_agent_requests) and reports back (complete_agent_request).
+export const agentRequests = pgTable(
+  "agent_requests",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    authorName: text("author_name").notNull(),
+    action: text("action", { enum: ["commit", "push", "commit_push"] }).notNull(),
+    // Optional note from the requester, e.g. a commit message.
+    message: text("message").notNull().default(""),
+    status: text("status", { enum: ["pending", "in_progress", "done", "failed"] }).notNull().default("pending"),
+    // What the assistant reported (commit hash, push target, or the error).
+    result: text("result"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("agent_requests_project_idx").on(t.projectId, t.status)],
+);
+
 export type AttachmentInfo = { id: string; name: string; mime: string; size: number };
 
 // Mirror of Neon Auth users (same id). Credentials and sessions live in Neon Auth.

@@ -209,6 +209,20 @@ CREATE TABLE IF NOT EXISTS attachments (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS attachments_comment_idx ON attachments(comment_id);
+-- Commit / push requests from the widget to the AI assistant (picked up over MCP).
+CREATE TABLE IF NOT EXISTS agent_requests (
+  id text PRIMARY KEY,
+  project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id text NOT NULL,
+  author_name text NOT NULL,
+  action text NOT NULL,
+  message text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'pending',
+  result text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_requests_project_idx ON agent_requests(project_id, status);
 -- One-time, when onboarding ships: people who already use Fixes skip it, and each existing
 -- project owner gets a workspace holding the projects they own.
 DO $$
