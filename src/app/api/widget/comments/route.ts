@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import { getDb, schema } from "@/db";
 import type { CommentMeta } from "@/db/schema";
 import { widgetThreads } from "@/lib/widget-data";
+import { linkAttachments } from "@/lib/attachments";
 import { requireWidgetUser, widgetUser } from "@/lib/widget-auth";
 import { normalizePrefs } from "@/lib/preferences";
 import { handle, json, markWidgetSeen, normalisePageUrl, num, preflight, projectForKey, str, ApiError } from "@/lib/widget-api";
@@ -68,7 +69,8 @@ export function POST(req: Request) {
       offsetY: num(b.offsetY, "offsetY"),
       pageX: num(b.pageX, "pageX"),
       pageY: num(b.pageY, "pageY"),
-      body: str(b.body, "body", 5000),
+      // Text is optional when files are attached.
+      body: hasFiles && !(typeof b.body === "string" && b.body.trim()) ? "" : str(b.body, "body", 5000),
       authorName: user.name,
       authorId: user.id,
       priority: typeof b.priority === "number" && [0, 1, 2, 3].includes(b.priority) ? b.priority : 2,
@@ -87,7 +89,8 @@ export function POST(req: Request) {
 
     const db = await getDb();
     const [created] = await db.insert(schema.comments).values(row).returning();
+    const attachments = await linkAttachments(b.attachments, { projectId: project.id, uploaderId: user.id, commentId: created.id });
     const { screenshot: shot, ...rest } = created;
-    return json(req, { comment: { ...rest, hasScreenshot: !!shot, reactions: [], replies: [] } }, 201);
+    return json(req, { comment: { ...rest, hasScreenshot: !!shot, attachments, reactions: [], replies: [] } }, 201);
   });
 }

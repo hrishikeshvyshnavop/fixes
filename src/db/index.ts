@@ -195,6 +195,20 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS email_changelog boolean NOT NULL DEFA
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_tips boolean NOT NULL DEFAULT false;
 -- Settings shared by the dashboard and the widget (theme, shortcuts, …).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
+-- Files attached to comments and replies.
+CREATE TABLE IF NOT EXISTS attachments (
+  id text PRIMARY KEY,
+  project_id text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  comment_id text REFERENCES comments(id) ON DELETE CASCADE,
+  reply_id text REFERENCES replies(id) ON DELETE CASCADE,
+  uploader_id text NOT NULL,
+  name text NOT NULL,
+  mime text NOT NULL,
+  size integer NOT NULL,
+  data text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS attachments_comment_idx ON attachments(comment_id);
 -- One-time, when onboarding ships: people who already use Fixes skip it, and each existing
 -- project owner gets a workspace holding the projects they own.
 DO $$

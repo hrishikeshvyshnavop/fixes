@@ -3,7 +3,8 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { revalidatePath } from "next/cache";
 import { getDb, schema } from "@/db";
-import type { User } from "@/db/schema";
+import type { AttachmentInfo, User } from "@/db/schema";
+import { attachmentsFor } from "@/lib/attachments";
 import { sha256 } from "@/lib/auth";
 
 /**
@@ -252,12 +253,14 @@ const TOOLS: Tool[] = [
     title: "Get feedback",
     description:
       "Get one feedback item with everything needed to fix it: comment, page URL, CSS selector of the pinned element, " +
-      "element text, viewport and browser, the reply thread, and the screenshot (as an image) when one exists.",
+      "element text, viewport and browser, the reply thread, files people attached (images are included as images), " +
+      "and the screenshot (as an image) when one exists.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "Feedback id like DEM-12 (or the raw id)." },
         include_screenshot: { type: "boolean", default: true },
+        include_attachments: { type: "boolean", default: true, description: "Include attached images as images." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -267,10 +270,12 @@ const TOOLS: Tool[] = [
       const { comment: c, project } = await findComment(user, args.id);
       const db = await getDb();
       const thread = await db
-        .select({ author: replies.authorName, body: replies.body, createdAt: replies.createdAt })
+        .select({ id: replies.id, author: replies.authorName, body: replies.body, createdAt: replies.createdAt })
         .from(replies)
         .where(eq(replies.commentId, c.id))
         .orderBy(asc(replies.createdAt));
+      const files = await attachmentsFor([c.id]);
+      const fileInfo = (f: AttachmentInfo) => ({ name: f.name, type: f.mime, size: f.size });
       const item = {
         key: label(project.prefix, c.number),
         id: c.id,
@@ -286,13 +291,22 @@ const TOOLS: Tool[] = [
         viewport: c.meta?.viewport,
         devicePixelRatio: c.meta?.devicePixelRatio,
         userAgent: c.meta?.userAgent,
-        replies: thread,
+        attachments: (files.byComment.get(c.id) ?? []).map(fileInfo),
+        replies: thread.map(({ id, ...r }) => ({ ...r, attachments: (files.byReply.get(id) ?? []).map(fileInfo) })),
         hasScreenshot: !!c.screenshot,
       };
       const result = text(item);
       const shot = c.screenshot?.match(/^data:(image\/[a-z+]+);base64,(.+)$/);
       if (shot && args.include_screenshot !== false) {
         result.content.push({ type: "image", mimeType: shot[1], data: shot[2] });
+      }
+      const images = [...files.byComment.values(), ...files.byReply.values()].flat().filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.mime));
+      if (images.length && args.include_attachments !== false) {
+        const rows = await db
+          .select({ mime: schema.attachments.mime, data: schema.attachments.data })
+          .from(schema.attachments)
+          .where(inArray(schema.attachments.id, images.slice(0, 5).map((f) => f.id)));
+        for (const r of rows) result.content.push({ type: "image", mimeType: r.mime, data: r.data });
       }
       return result;
     },

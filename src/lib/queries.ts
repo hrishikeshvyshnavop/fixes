@@ -1,14 +1,16 @@
 import "server-only";
 import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { getDb, schema } from "@/db";
-import type { Comment, Reply } from "@/db/schema";
+import type { AttachmentInfo, Comment, Reply } from "@/db/schema";
+import { attachmentsFor } from "@/lib/attachments";
 
 export type CommentWithReplies = Omit<Comment, "screenshot"> & {
   hasScreenshot: boolean;
   authorAvatarUrl: string | null;
   /** True when there's activity from someone else the viewer hasn't opened yet (needs `viewerId`). */
   isNew: boolean;
-  replies: Reply[];
+  attachments: AttachmentInfo[];
+  replies: (Reply & { attachments: AttachmentInfo[] })[];
 };
 
 const { comments, replies } = schema;
@@ -63,6 +65,7 @@ export async function listComments(opts: {
     ? await db.select().from(replies).where(inArray(replies.commentId, ids)).orderBy(asc(replies.createdAt))
     : [];
 
+  const files = await attachmentsFor(ids);
   const seen = new Map<string, Date>();
   if (opts.viewerId && ids.length) {
     const views = await db
@@ -73,7 +76,7 @@ export async function listComments(opts: {
   }
 
   return rows.map(({ screenshot, ...r }) => {
-    const thread = allReplies.filter((x) => x.commentId === r.id);
+    const thread = allReplies.filter((x) => x.commentId === r.id).map((x) => ({ ...x, attachments: files.byReply.get(x.id) ?? [] }));
     let isNew = false;
     if (opts.viewerId) {
       // Latest message by someone else; your own comments/replies never make a thread "new" for you.
@@ -82,7 +85,7 @@ export async function listComments(opts: {
       const s = seen.get(r.id);
       isNew = !!latest && (!s || latest > s);
     }
-    return { ...r, hasScreenshot: !!screenshot, replies: thread, isNew };
+    return { ...r, hasScreenshot: !!screenshot, attachments: files.byComment.get(r.id) ?? [], replies: thread, isNew };
   });
 }
 

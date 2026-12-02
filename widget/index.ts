@@ -10,8 +10,12 @@ import { ICON, type IconName } from "./icons";
  */
 
 type Reaction = { emoji: string; count: number; mine: boolean; names: string[] };
+type Attachment = { id: string; name: string; mime: string; size: number };
+/** A file picked in a comment/reply box: uploading, uploaded (id) or failed (error). */
+type Upload = { local: number; name: string; mime: string; size: number; id?: string; error?: string; preview?: string };
 type Reply = {
   id: string;
+  attachments?: Attachment[];
   commentId: string;
   body: string;
   authorName: string;
@@ -23,6 +27,7 @@ type Reply = {
 };
 type Thread = {
   id: string;
+  attachments?: Attachment[];
   number: number;
   pageUrl: string;
   fullUrl: string;
@@ -157,6 +162,8 @@ const THREAD_PARAM = "fixes_thread";
   const texts: Record<string, string> = {}; // unsent text per box, survives re-renders
   const errors: Record<string, string> = {};
   let busy: Record<string, boolean> = {};
+  const uploads: Record<string, Upload[]> = {}; // files picked per box, survive re-renders
+  let uploadSeq = 0;
   let pos = loadPos();
   peekHidden = store.get(`fb_peek:${KEY}`) ?? "";
   let lastUrl = location.href;
@@ -1235,7 +1242,9 @@ const THREAD_PARAM = "fixes_thread";
   const postComment = (d: Draft) =>
     run("new", async () => {
       const body = (texts.new ?? "").trim();
-      if (!body) return;
+      if (uploading("new")) throw new Error("Wait for the files to finish uploading");
+      const files = uploadedIds("new");
+      if (!body && !files.length) return;
       // Post right away. Capturing the page can take seconds, so the screenshot follows afterwards
       // (unless it's already been taken for the details preview).
       const screenshot = d.noShot ? null : (d.shot ?? null);
@@ -1250,6 +1259,7 @@ const THREAD_PARAM = "fixes_thread";
           pageX: d.pageX,
           pageY: d.pageY,
           body,
+          attachments: files,
           screenshot,
           meta: {
             viewport: { w: innerWidth, h: innerHeight },
@@ -1265,6 +1275,7 @@ const THREAD_PARAM = "fixes_thread";
       all = [comment, ...all];
       markSeen(comment);
       texts.new = "";
+      clearUploads("new");
       draft = null;
       commenting = false;
       activeId = comment.id;
@@ -1282,14 +1293,17 @@ const THREAD_PARAM = "fixes_thread";
     run(`reply:${t.id}`, async () => {
       const k = `reply:${t.id}`;
       const body = (texts[k] ?? "").trim();
-      if (!body) return;
+      if (uploading(k)) throw new Error("Wait for the files to finish uploading");
+      const files = uploadedIds(k);
+      if (!body && !files.length) return;
       const { reply } = await api<{ reply: Reply }>(`/api/widget/comments/${t.id}/replies`, {
         method: "POST",
-        body: JSON.stringify({ key: KEY, body }),
+        body: JSON.stringify({ key: KEY, body, attachments: files }),
       });
       t.replies.push(reply);
       markSeen(t);
       texts[k] = "";
+      clearUploads(k);
     });
 
   const toggleResolved = (t: Thread) =>
@@ -1409,6 +1423,153 @@ const THREAD_PARAM = "fixes_thread";
 
   const plain = (body: string) => body.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/`([^`\n]+)`/g, "$1");
 
+  // ---------- attachments ----------
+  const MAX_FILE = 3 * 1024 * 1024;
+  const MAX_FILES = 5;
+  const fileSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+  const extOf = (name: string) => (/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] ?? "file").toUpperCase();
+  const readBase64 = (f: File) =>
+    new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
+      r.onerror = () => reject(r.error ?? new Error("Couldn't read the file"));
+      r.readAsDataURL(f);
+    });
+  const uploading = (key: string) => (uploads[key] ?? []).some((u) => !u.id && !u.error);
+  const uploadedIds = (key: string) => (uploads[key] ?? []).flatMap((u) => (u.id ? [u.id] : []));
+  /** Something to send: text, or at least one uploaded file (and nothing still uploading). */
+  const canSend = (key: string) => !busy[key] && !uploading(key) && (!!(texts[key] ?? "").trim() || uploadedIds(key).length > 0);
+  function clearUploads(key: string) {
+    for (const u of uploads[key] ?? []) if (u.preview) URL.revokeObjectURL(u.preview);
+    delete uploads[key];
+  }
+  function removeUpload(key: string, local: number) {
+    const u = uploads[key]?.find((x) => x.local === local);
+    if (u?.preview) URL.revokeObjectURL(u.preview);
+    uploads[key] = (uploads[key] ?? []).filter((x) => x.local !== local);
+    render();
+  }
+  function addFiles(key: string, files: File[]) {
+    if (!files.length) return;
+    const list = (uploads[key] ??= []);
+    const room = MAX_FILES - list.filter((u) => !u.error).length;
+    if (files.length > room) flash(room > 0 ? `You can attach ${MAX_FILES} files; added the first ${room}` : `You can attach up to ${MAX_FILES} files`);
+    for (const f of files.slice(0, Math.max(0, room))) {
+      const u: Upload = {
+        local: ++uploadSeq,
+        name: f.name || (f.type.startsWith("image/") ? "pasted-image.png" : "file"),
+        mime: f.type || "application/octet-stream",
+        size: f.size,
+        preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined,
+      };
+      list.push(u);
+      if (f.size > MAX_FILE) {
+        u.error = `Too large (max ${MAX_FILE / 1024 / 1024} MB)`;
+        continue;
+      }
+      readBase64(f)
+        .then((data) =>
+          api<{ attachment: Attachment }>("/api/widget/attachments", {
+            method: "POST",
+            body: JSON.stringify({ key: KEY, name: u.name, mime: u.mime, data }),
+          }),
+        )
+        .then(({ attachment }) => {
+          u.id = attachment.id;
+        })
+        .catch((e) => {
+          u.error = (e as Error).message || "Upload failed";
+        })
+        .finally(render);
+    }
+    render();
+  }
+  function pickFiles(key: string) {
+    const input = h("input", { type: "file", multiple: true }) as HTMLInputElement;
+    input.addEventListener("change", () => addFiles(key, Array.from(input.files ?? [])));
+    input.click();
+  }
+  /** Chips for the files picked in a box, each removable. */
+  function uploadChips(key: string) {
+    const list = uploads[key] ?? [];
+    if (!list.length) return null;
+    return h(
+      "div",
+      { className: "att-list draft" },
+      ...list.map((u) =>
+        h(
+          "div",
+          { className: `att ${u.error ? "failed" : u.id ? "" : "busy"}`, title: u.error ? `${u.name}: ${u.error}` : u.name },
+          u.preview ? h("img", { src: u.preview, alt: "" }) : h("span", { className: "att-ext mono" }, extOf(u.name)),
+          h("span", { className: "att-name" }, u.name),
+          h("span", { className: "att-size" }, u.error ? "Failed" : u.id ? fileSize(u.size) : "Uploading…"),
+          iconBtn("x", `Remove ${u.name}`, () => removeUpload(key, u.local), "att-x"),
+        ),
+      ),
+    );
+  }
+
+  // Posted files are private, so they're fetched with the widget's token and shown from blob URLs.
+  const fileUrls = new Map<string, string | Promise<void>>();
+  function fileUrl(id: string): string | null {
+    const v = fileUrls.get(id);
+    if (typeof v === "string") return v;
+    if (!v)
+      fileUrls.set(
+        id,
+        fetch(`${API}/api/widget/attachments/${id}?key=${encodeURIComponent(KEY!)}`, { headers: { Authorization: `Bearer ${store.get(TOKEN_KEY) ?? ""}` } })
+          .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`Request failed (${r.status})`))))
+          .then((b) => {
+            fileUrls.set(id, URL.createObjectURL(b));
+            render();
+          })
+          .catch((e) => {
+            fileUrls.delete(id);
+            console.warn("[feedback] attachment failed to load", e);
+          }),
+      );
+    return null;
+  }
+  async function openFile(a: Attachment) {
+    let url = fileUrl(a.id);
+    if (!url) {
+      await fileUrls.get(a.id);
+      url = fileUrl(a.id);
+    }
+    if (!url) return flash(`Couldn't open ${a.name}`);
+    const link = h("a", { href: url, target: "_blank", rel: "noopener" }) as HTMLAnchorElement;
+    // Images and PDFs open in a tab; anything else downloads under its own name.
+    if (!a.mime.startsWith("image/") && a.mime !== "application/pdf") link.download = a.name;
+    link.click();
+  }
+  function attachmentList(files: Attachment[] | undefined) {
+    if (!files?.length) return null;
+    return h(
+      "div",
+      { className: "att-list" },
+      ...files.map((a) => {
+        if (a.mime.startsWith("image/")) {
+          const src = fileUrl(a.id);
+          return h(
+            "button",
+            { className: "att-img", title: a.name, "aria-label": `Open ${a.name}`, onclick: () => openFile(a) },
+            src ? h("img", { src, alt: a.name }) : h("span", { className: "att-wait" }),
+          );
+        }
+        return h(
+          "button",
+          { className: "att", title: `Download ${a.name}`, onclick: () => openFile(a) },
+          h("span", { className: "att-ext mono" }, extOf(a.name)),
+          h("span", { className: "att-name" }, a.name),
+          h("span", { className: "att-size" }, fileSize(a.size)),
+        );
+      }),
+    );
+  }
+  /** Text for previews: the body, or the attached files' names when there's no text. */
+  const summary = (m: { body: string; attachments?: Attachment[] }) =>
+    m.body || (m.attachments?.length ? `📎 ${m.attachments.map((a) => a.name).join(", ")}` : "");
+
   // ---------- text box with @mention autocomplete ----------
   function mentionMatches() {
     if (!mention) return [];
@@ -1416,8 +1577,26 @@ const THREAD_PARAM = "fixes_thread";
     return members.filter((m) => m.name.toLowerCase().includes(q) || m.email.toLowerCase().startsWith(q)).slice(0, 6);
   }
 
-  function textBox(key: string, placeholder: string, onSubmit: () => void, opts: { autofocus?: boolean; send?: boolean } = {}) {
+  function textBox(key: string, placeholder: string, onSubmit: () => void, opts: { autofocus?: boolean; send?: boolean; attach?: boolean } = {}) {
     const ta = h("textarea", { placeholder, "data-key": key, rows: 1 });
+    if (opts.attach) {
+      // Paste a screenshot or drop files straight into the box.
+      ta.addEventListener("paste", (e) => {
+        const files = Array.from(e.clipboardData?.files ?? []);
+        if (!files.length) return;
+        e.preventDefault();
+        addFiles(key, files);
+      });
+      ta.addEventListener("dragover", (e) => {
+        if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+      });
+      ta.addEventListener("drop", (e) => {
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        if (!files.length) return;
+        e.preventDefault();
+        addFiles(key, files);
+      });
+    }
     ta.value = texts[key] ?? "";
     const grow = () => {
       ta.style.height = "auto";
@@ -1467,10 +1646,11 @@ const THREAD_PARAM = "fixes_thread";
     });
     const send = opts.send !== false && h("button", { className: "send", title: "Send (Enter)", "aria-label": "Send", onclick: onSubmit }, icon("send"));
     const syncSend = () => {
-      if (send) send.disabled = !(texts[key] ?? "").trim() || !!busy[key];
+      if (send) send.disabled = !canSend(key);
     };
     syncSend();
-    const box = h("div", { className: "box" }, ta, send);
+    const attachBtn = opts.attach && opts.send !== false && iconBtn("paperclip", "Attach files (or paste / drop them in)", () => pickFiles(key), "attach");
+    const box = h("div", { className: "box" }, ta, attachBtn, send);
     if (mention?.key === key) {
       const list = mentionMatches();
       if (list.length)
@@ -1497,7 +1677,8 @@ const THREAD_PARAM = "fixes_thread";
         );
     }
     if (opts.autofocus) autofocusKey = key;
-    return box;
+    const chips = opts.attach && uploadChips(key);
+    return chips ? h("div", { className: "box-wrap" }, chips, box) : box;
   }
 
   // ---------- views ----------
@@ -1528,9 +1709,9 @@ const THREAD_PARAM = "fixes_thread";
             : h("div", { className: "shot-wait" }, "Screenshot unavailable on this page"),
     );
 
-    const box = textBox("new", members.length > 1 ? "Add a comment… @ to mention" : "Add a comment…", () => postComment(d), { autofocus: true, send: false });
+    const box = textBox("new", members.length > 1 ? "Add a comment… @ to mention" : "Add a comment…", () => postComment(d), { autofocus: true, send: false, attach: true });
     const send = h("button", { className: "c-send", title: "Send (Enter)", "aria-label": "Send", onclick: () => postComment(d) }, icon("arrowUp"));
-    const syncSend = () => (send.disabled = !(texts.new ?? "").trim() || !!busy.new);
+    const syncSend = () => (send.disabled = !canSend("new"));
     syncSend();
     box.addEventListener("input", syncSend);
 
@@ -1557,6 +1738,7 @@ const THREAD_PARAM = "fixes_thread";
         "div",
         { className: "c-tools" },
         members.length > 0 && iconBtn("at", "Mention someone", mentionBtn),
+        iconBtn("paperclip", "Attach files (or paste / drop them in)", () => pickFiles("new")),
         iconBtn(
           "camera",
           d.noShot ? "Screenshot off: click to attach one" : "Screenshot attached: click to leave it out",
@@ -1574,7 +1756,7 @@ const THREAD_PARAM = "fixes_thread";
           },
           d.showDetails ? "on" : "",
         ),
-        h("span", { className: "c-status mono" }, busy.new ? "Posting…" : d.details.label),
+        h("span", { className: "c-status mono" }, busy.new ? "Posting…" : uploading("new") ? "Uploading…" : d.details.label),
         send,
       ),
     );
@@ -1614,7 +1796,7 @@ const THREAD_PARAM = "fixes_thread";
               h("button", { className: "btn sm", disabled: !!busy[k], onclick: () => saveEdit(m.id, isReply) }, busy[k] ? "Saving…" : "Save"),
             ),
           )
-        : h("div", { className: "msg-text" }, formatText(m.body));
+        : h("div", {}, m.body && h("div", { className: "msg-text" }, formatText(m.body)), attachmentList(m.attachments));
     return h(
       "div",
       { className: "msg" },
@@ -1704,7 +1886,7 @@ const THREAD_PARAM = "fixes_thread";
       h(
         "div",
         { className: "card-foot" },
-        textBox(rk, "Reply…", () => postReply(t)),
+        textBox(rk, "Reply…", () => postReply(t), { attach: true }),
         errors[rk] && h("div", { className: "err" }, errors[rk]),
         errors[sk] && h("div", { className: "err" }, errors[sk]),
       ),
@@ -1829,13 +2011,13 @@ const THREAD_PARAM = "fixes_thread";
             h("span", { className: "when" }, ago(t.createdAt)),
             u && h("span", { className: "udot", title: "Unread" }),
           ),
-          h("div", { className: "item-body" }, plain(t.body)),
+          h("div", { className: "item-body" }, plain(summary(t))),
           last &&
             h(
               "div",
               { className: "item-reply" },
               avatar(last.authorName, 16, last.authorAvatarUrl),
-              h("span", {}, h("b", {}, last.authorName.split(" ")[0]), ` ${plain(last.body)}`),
+              h("span", {}, h("b", {}, last.authorName.split(" ")[0]), ` ${plain(summary(last))}`),
             ),
           h(
             "div",
@@ -3020,7 +3202,7 @@ const THREAD_PARAM = "fixes_thread";
           "button",
           {
             className: `pin ${t.status === "resolved" ? "resolved" : ""} ${activeId === t.id ? "active" : ""} ${canMove(t) ? "movable" : ""}`,
-            title: `${label(t)} · ${t.authorName}: ${t.body.slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
+            title: `${label(t)} · ${t.authorName}: ${summary(t).slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
             onpointerdown: (e: PointerEvent) => onPinDown(e, t, el),
             onclick: (e: Event) => {
               e.stopPropagation();

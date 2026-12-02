@@ -106,6 +106,31 @@ export const replies = pgTable(
   (t) => [index("replies_comment_idx").on(t.commentId)],
 );
 
+// Files attached to a comment or a reply. Uploaded first (comment_id null, owned by the uploader),
+// then linked when the comment/reply is posted. Bytes live in their own table row, like avatars,
+// so listing threads never loads them.
+export const attachments = pgTable(
+  "attachments",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    commentId: text("comment_id").references(() => comments.id, { onDelete: "cascade" }),
+    // Set when it belongs to a reply rather than the comment itself.
+    replyId: text("reply_id").references(() => replies.id, { onDelete: "cascade" }),
+    uploaderId: text("uploader_id").notNull(),
+    name: text("name").notNull(),
+    mime: text("mime").notNull(),
+    size: integer("size").notNull(),
+    data: text("data").notNull(), // base64
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("attachments_comment_idx").on(t.commentId)],
+);
+
+export type AttachmentInfo = { id: string; name: string; mime: string; size: number };
+
 // Mirror of Neon Auth users (same id). Credentials and sessions live in Neon Auth.
 // Legacy password_hash / google_sub columns and the sessions table remain in the database but are unused.
 export const users = pgTable("users", {

@@ -216,6 +216,30 @@ textarea::placeholder { color: var(--muted-foreground); }
 .send { width: 28px; height: 28px; border-radius: 50%; border: 0; background: var(--primary); color: var(--primary-foreground);
   display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
 .send:disabled { opacity: .35; cursor: default; }
+/* ---------- attachments ---------- */
+.box .icon-btn.attach { flex-shrink: 0; }
+.att-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.att-list.draft { margin: 0 0 6px; }
+.composer .att-list.draft { margin: 0; padding: 10px 14px 0; }
+.att { position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 32px; padding: 3px 8px 3px 3px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--muted); color: var(--foreground); font: inherit; font-size: 12px;
+  text-align: left; cursor: pointer; }
+.att-list.draft .att { cursor: default; padding-right: 26px; }
+.att img { width: 24px; height: 24px; border-radius: 5px; object-fit: cover; flex-shrink: 0; }
+.att-ext { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 5px; flex-shrink: 0;
+  background: var(--background); color: var(--muted-foreground); font-size: 8px; font-weight: 600; overflow: hidden; }
+.att-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-size { color: var(--muted-foreground); white-space: nowrap; flex-shrink: 0; }
+.att.busy .att-size { animation: fx-pulse 1.2s ease-in-out infinite; }
+.att.failed { border-color: color-mix(in srgb, var(--destructive) 50%, transparent); }
+.att.failed .att-size { color: var(--destructive); }
+.att .att-x { position: absolute; right: 2px; top: 50%; width: 20px; height: 20px; transform: translateY(-50%); }
+.att .att-x svg { width: 12px; height: 12px; }
+.att-img { display: block; width: 72px; height: 72px; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  background: var(--muted); cursor: zoom-in; }
+.att-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att-wait { display: block; width: 100%; height: 100%; animation: fx-pulse 1.2s ease-in-out infinite; background: var(--accent); }
+@keyframes fx-pulse { 50% { opacity: .5; } }
 .foot-hint { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--muted-foreground); }
 .err { color: var(--destructive); font-size: 12px; margin-top: 6px; }
 .edit-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }

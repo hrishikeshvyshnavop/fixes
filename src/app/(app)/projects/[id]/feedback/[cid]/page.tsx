@@ -7,10 +7,41 @@ import { ago, browser, hue, pathOf, shortDate } from "@/lib/ui";
 import { getAccess } from "@/lib/auth";
 import { getAppUrl } from "@/lib/app-url";
 import { markCommentSeen } from "@/lib/queries";
+import { attachmentsFor } from "@/lib/attachments";
+import type { AttachmentInfo } from "@/db/schema";
 import { FeedbackLinks } from "@/components/feedback-links";
 import { Swatch } from "@/components/sidebar-nav";
 import { CheckIcon, ChevronRightIcon, ExternalLinkIcon, OpenStatusIcon, ResolvedStatusIcon, TrashIcon } from "@/components/icons";
 import { Avatar, PanelHeader, button } from "@/components/feedback";
+
+const fileSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+/** Images as thumbnails, everything else as a file chip; each opens/downloads the file. */
+function Attachments({ files }: { files: AttachmentInfo[] }) {
+  if (!files.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {files.map((f) =>
+        f.mime.startsWith("image/") ? (
+          <a key={f.id} href={`/api/admin/attachments/${f.id}`} target="_blank" title={f.name} className="block overflow-hidden rounded-md border border-border bg-muted">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`/api/admin/attachments/${f.id}`} alt={f.name} className="h-24 w-auto max-w-56 object-cover" />
+          </a>
+        ) : (
+          <a
+            key={f.id}
+            href={`/api/admin/attachments/${f.id}`}
+            target="_blank"
+            className="inline-flex max-w-64 items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-[13px] hover:bg-accent"
+          >
+            <span className="truncate">{f.name}</span>
+            <span className="shrink-0 text-muted-foreground">{fileSize(f.size)}</span>
+          </a>
+        ),
+      )}
+    </div>
+  );
+}
 
 function Prop({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -50,6 +81,7 @@ export default async function FeedbackDetail({ params }: { params: Promise<{ id:
     .from(schema.replies)
     .where(eq(schema.replies.commentId, cid))
     .orderBy(asc(schema.replies.createdAt));
+  const files = await attachmentsFor([cid]);
   const authorIds = [...new Set([c.authorId, ...replies.map((r) => r.authorId)].filter((x): x is string => !!x))];
   const photos = new Map(
     authorIds.length
@@ -129,7 +161,8 @@ export default async function FeedbackDetail({ params }: { params: Promise<{ id:
                   <span className="font-medium">{c.authorName}</span>
                   <span className="ml-2 text-muted-foreground">{ago(c.createdAt)}</span>
                 </div>
-                <p className="mt-1 text-lg leading-snug font-medium break-words whitespace-pre-wrap">{c.body}</p>
+                {c.body && <p className="mt-1 text-lg leading-snug font-medium break-words whitespace-pre-wrap">{c.body}</p>}
+                <Attachments files={files.byComment.get(cid) ?? []} />
               </div>
             </div>
 
@@ -165,7 +198,8 @@ export default async function FeedbackDetail({ params }: { params: Promise<{ id:
                       <span className="font-medium">{r.authorName}</span>
                       <span className="text-muted-foreground">{ago(r.createdAt)}</span>
                     </div>
-                    <p className="mt-1.5 text-sm break-words whitespace-pre-wrap">{r.body}</p>
+                    {r.body && <p className="mt-1.5 text-sm break-words whitespace-pre-wrap">{r.body}</p>}
+                    <Attachments files={files.byReply.get(r.id) ?? []} />
                   </div>
                 </li>
               ))}

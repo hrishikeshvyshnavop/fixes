@@ -8,6 +8,7 @@ import {
   ChevronDownIcon,
   FilterIcon,
   ImageIcon,
+  PaperclipIcon,
   MessageIcon,
   OpenStatusIcon,
   ResolvedStatusIcon,
@@ -259,6 +260,7 @@ function Row({ c, prefix, project }: { c: CommentWithReplies; prefix: string; pr
           </span>
         )}
         {c.hasScreenshot && <ImageIcon size={13} aria-label="Has screenshot" />}
+        {(c.attachments.length > 0 || c.replies.some((r) => r.attachments.length > 0)) && <PaperclipIcon size={13} aria-label="Has attachments" />}
       </span>
       <CopyRowLink path={href} id={`${prefix}-${c.number}`} />
       <span className="w-12 shrink-0 text-right text-xs text-muted-foreground">{shortDate(c.createdAt)}</span>
