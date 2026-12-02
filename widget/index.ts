@@ -37,7 +37,7 @@ type Thread = {
   authorAvatarUrl?: string | null;
   editedAt: string | null;
   status: "open" | "resolved";
-  meta: { quote?: string; element?: string; elementText?: string };
+  meta: { quote?: string; element?: string; elementText?: string; area?: Area };
   createdAt: string;
   hasScreenshot: boolean;
   reactions: Reaction[];
@@ -48,6 +48,8 @@ type Prefs = { theme?: "system" | "light" | "dark"; shortcuts: boolean; showPins
 type Me = { id: string; name: string; email: string; role: "owner" | "member"; avatarUrl?: string | null; prefs?: Prefs };
 type Member = { id: string; name: string; email: string; avatarUrl?: string | null };
 type Anchor = { selector: string; offsetX: number; offsetY: number; pageX: number; pageY: number };
+/** Size (px) of a dragged-out area; the anchor point is its top-left corner. */
+type Area = { w: number; h: number };
 type Details = { label: string; size: string; text: string };
 type Draft = Anchor & {
   details: Details;
@@ -57,6 +59,7 @@ type Draft = Anchor & {
   shot?: string | null; // resolved screenshot, for the preview
   noShot?: boolean; // user turned the screenshot off
   showDetails?: boolean; // element details expanded in the composer
+  area?: Area; // set when the comment is on a dragged-out area rather than a single point
 };
 type Pos = { h: "left" | "right"; x: number; v: "top" | "bottom"; y: number };
 
@@ -222,6 +225,7 @@ const THREAD_PARAM = "fixes_thread";
   const highlight = h("div", { className: "highlight" });
   const inspectHL = h("div", { className: "highlight pinned" });
   const hlLabel = h("div", { className: "hl-label mono" });
+  const areaBox = h("div", { className: "area-box" }); // area being dragged out, or the open comment's area
   highlight.style.display = hlLabel.style.display = "none";
 
   // ---------- helpers ----------
@@ -543,13 +547,13 @@ const THREAD_PARAM = "fixes_thread";
   /** How far a pin has gone past the top/bottom of the screen: the open card moves by the same amount, so it scrolls away with it. */
   const offscreenBy = (y: number) => (y < 0 ? y : y > innerHeight ? y - innerHeight : 0);
 
-  function placeCard(card: HTMLElement, x: number, y: number) {
+  function placeCard(card: HTMLElement, x: number, y: number, areaW = 0) {
     const W = Math.min(340, innerWidth - 16);
     const H = card.offsetHeight || 300;
     // Keep clear of the inbox panel when it's open.
     const panel = inbox ? root.querySelector(".inbox")?.getBoundingClientRect() : null;
     const right = panel && panel.left > W + 24 ? panel.left - 8 : innerWidth - 8;
-    let left = x + 24 + W > right ? Math.max(8, x - W - 16) : x + 24;
+    let left = x + areaW + 24 + W > right ? Math.max(8, x - W - 16) : x + areaW + 24;
     if (left + W > right) left = Math.max(8, right - W);
     let top = Math.max(8, Math.min(y - 24, innerHeight - H - 8));
     // ...and of the toolbar.
@@ -877,7 +881,63 @@ const THREAD_PARAM = "fixes_thread";
     };
   }
 
+  // ---------- drag out an area to comment on ----------
+  let areaDrag: { sx: number; sy: number; ex: number; ey: number; moved: boolean } | null = null;
+  const dragRect = (a: { sx: number; sy: number; ex: number; ey: number }) => ({
+    left: Math.min(a.sx, a.ex),
+    top: Math.min(a.sy, a.ey),
+    width: Math.abs(a.ex - a.sx),
+    height: Math.abs(a.ey - a.sy),
+  });
+  function showAreaBox(left: number, top: number, width: number, height: number) {
+    Object.assign(areaBox.style, { display: "block", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+    if (!areaBox.isConnected) root.append(areaBox);
+  }
+  function onAreaDown(e: MouseEvent) {
+    if (!commenting || draft || e.button !== 0 || ownEvent(e)) return;
+    areaDrag = { sx: e.clientX, sy: e.clientY, ex: e.clientX, ey: e.clientY, moved: false };
+  }
+  /** The smallest page element that contains the whole rectangle. */
+  function containerOf(r: { left: number; top: number; width: number; height: number }): Element {
+    let el = targetAt(r.left + r.width / 2, r.top + r.height / 2);
+    while (el && el !== document.body && el !== document.documentElement) {
+      const b = el.getBoundingClientRect();
+      if (b.left <= r.left + 1 && b.top <= r.top + 1 && b.right >= r.left + r.width - 1 && b.bottom >= r.top + r.height - 1) return el;
+      el = el.parentElement;
+    }
+    return document.body;
+  }
+  function onAreaUp(e: MouseEvent) {
+    const a = areaDrag;
+    areaDrag = null;
+    if (!a?.moved) return;
+    pinDragged = true; // swallow the click that ends the drag
+    setTimeout(() => (pinDragged = false), 0);
+    a.ex = clamp(e.clientX, 0, innerWidth);
+    a.ey = clamp(e.clientY, 0, innerHeight);
+    const r = dragRect(a);
+    areaBox.style.display = "none";
+    if (r.width < 8 || r.height < 8) return render();
+    const el = containerOf(r);
+    startDraft(el, r.left, r.top, new DOMRect(r.left, r.top, r.width, r.height), undefined, { w: r.width, h: r.height });
+  }
+
   function onMove(e: MouseEvent) {
+    if (areaDrag) {
+      const a = areaDrag;
+      a.ex = clamp(e.clientX, 0, innerWidth);
+      a.ey = clamp(e.clientY, 0, innerHeight);
+      if (!a.moved && Math.hypot(a.ex - a.sx, a.ey - a.sy) < 6) return;
+      a.moved = true;
+      const r = dragRect(a);
+      highlight.style.display = "none";
+      showAreaBox(r.left, r.top, r.width, r.height);
+      hlLabel.replaceChildren(h("span", {}, `${Math.round(r.width)} × ${Math.round(r.height)}`));
+      hlLabel.style.display = "flex";
+      hlLabel.style.left = `${Math.max(4, r.left)}px`;
+      hlLabel.style.top = `${r.top > 26 ? r.top - 24 : Math.min(innerHeight - 22, r.top + r.height + 4)}px`;
+      return;
+    }
     if ((!commenting && !inspecting) || draft) return;
     // Not while dragging something, and not over the widget itself (targetAt briefly hides it).
     if (boxDrag || pinDrag || drag || ownEvent(e)) return;
@@ -895,7 +955,7 @@ const THREAD_PARAM = "fixes_thread";
     hlLabel.style.top = `${r.top > 26 ? r.top - 24 : Math.min(innerHeight - 22, r.bottom + 4)}px`;
   }
 
-  function startDraft(el: Element, x: number, y: number, rect: DOMRect, quote?: string) {
+  function startDraft(el: Element, x: number, y: number, rect: DOMRect, quote?: string, area?: Area) {
     const r = el.getBoundingClientRect();
     const d: Draft = {
       selector: selectorFor(el),
@@ -903,8 +963,9 @@ const THREAD_PARAM = "fixes_thread";
       offsetY: r.height ? Math.min(1, Math.max(0, (y - r.top) / r.height)) : 0,
       pageX: x + scrollX,
       pageY: y + scrollY,
-      details: describe(el),
+      details: area ? { ...describe(el), label: `Area in ${describe(el).label}`, size: `${Math.round(area.w)} × ${Math.round(area.h)}` } : describe(el),
       quote,
+      area,
       shotAt: { x: rect.left, y: rect.top, w: rect.width, h: rect.height, sx: scrollX, sy: scrollY },
     };
     draft = d;
@@ -1011,7 +1072,10 @@ const THREAD_PARAM = "fixes_thread";
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      if (inboxMenu) inboxMenu = false;
+      if (areaDrag) {
+        areaDrag = null;
+        areaBox.style.display = "none";
+      } else if (inboxMenu) inboxMenu = false;
       else if (inbox && inboxSearch !== null) inboxSearch = null;
       else if (mention) mention = null;
       else if (reactFor) reactFor = null;
@@ -1155,6 +1219,7 @@ const THREAD_PARAM = "fixes_thread";
             elementText: d.details.text,
             element: d.details.label,
             quote: d.quote,
+            area: d.area,
           },
         }),
       });
@@ -2888,7 +2953,7 @@ const THREAD_PARAM = "fixes_thread";
     const before = collectOpenPanels();
     const stillLeaving = Array.from(root.querySelectorAll<HTMLElement>(".leave"));
     hideTip();
-    root.replaceChildren();
+    root.replaceChildren(areaBox); // first, so pins and cards sit above the outlined area
     nowOpen = new Set();
     pinEls = [];
     cardEl = null;
@@ -2959,7 +3024,7 @@ const THREAD_PARAM = "fixes_thread";
     }
     if (commenting && !draft) {
       root.append(highlight, hlLabel);
-      root.append(h("div", { className: "hint" }, "Click anywhere to comment", h("span", { className: "kbd" }, "Esc"), "to cancel"));
+      root.append(h("div", { className: "hint" }, "Click or drag an area to comment", h("span", { className: "kbd" }, "Esc"), "to cancel"));
     }
     if (selBubble && me && !commenting && !draft) {
       const b = h(
@@ -3008,6 +3073,7 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   let hlFor: Element | null = null; // element the pinned inspect outline is on
+  const areaOf = (c: Anchor): Area | undefined => ("meta" in c ? (c as Thread).meta?.area : (c as Draft).area);
   function reposition() {
     placeToolbar();
     placePanels();
@@ -3046,8 +3112,16 @@ const THREAD_PARAM = "fixes_thread";
         cardEl.el.style.top = `${clamp(boxPos.top, 8, innerHeight - Math.min(r.height, 120) - 8) + shift}px`;
       } else {
         const p = pinPoint(cardEl.c);
-        placeCard(cardEl.el, p.x, p.y);
+        placeCard(cardEl.el, p.x, p.y, areaOf(cardEl.c)?.w ?? 0);
       }
+    }
+    // The open comment's (or new comment's) area is outlined on the page.
+    if (!areaDrag?.moved) {
+      const area = cardEl ? areaOf(cardEl.c) : undefined;
+      if (cardEl && area) {
+        const p = pinPoint(cardEl.c);
+        showAreaBox(p.x, p.y, area.w, area.h);
+      } else areaBox.style.display = "none";
     }
     if (selBubble) {
       const r = selBubble.range.getBoundingClientRect();
@@ -3067,7 +3141,9 @@ const THREAD_PARAM = "fixes_thread";
   // ---------- wiring ----------
   document.addEventListener("mousemove", onMove, true);
   document.addEventListener("click", onClick, true);
+  document.addEventListener("mousedown", onAreaDown, true);
   document.addEventListener("mousedown", swallow, true);
+  document.addEventListener("mouseup", onAreaUp, true);
   document.addEventListener("mouseup", swallow, true);
   document.addEventListener("mouseup", onMouseUp);
   document.addEventListener("selectionchange", onSelectionChange);

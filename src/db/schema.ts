@@ -52,6 +52,8 @@ export type CommentMeta = {
   element?: string;
   /** Text the person selected on the page when starting the comment. */
   quote?: string;
+  /** Size (px) of the dragged-out area the comment is on; its top-left is the pin's anchor point. */
+  area?: { w: number; h: number };
 };
 
 export const comments = pgTable(

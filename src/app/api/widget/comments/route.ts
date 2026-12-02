@@ -50,6 +50,12 @@ export function POST(req: Request) {
       screenshot = b.screenshot;
     }
 
+    const validArea = (a: unknown): CommentMeta["area"] => {
+      const { w, h } = (a ?? {}) as { w?: unknown; h?: unknown };
+      if (typeof w !== "number" || typeof h !== "number" || !Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return undefined;
+      return { w: Math.min(w, 20000), h: Math.min(h, 20000) };
+    };
+    const hasFiles = Array.isArray(b.attachments) && b.attachments.length > 0;
     const meta: CommentMeta = typeof b.meta === "object" && b.meta ? b.meta : {};
     const row = {
       id: nanoid(12),
@@ -75,6 +81,7 @@ export function POST(req: Request) {
         elementText: typeof meta.elementText === "string" ? meta.elementText.slice(0, 200) : undefined,
         element: typeof meta.element === "string" ? meta.element.slice(0, 200) : undefined,
         quote: typeof meta.quote === "string" && meta.quote.trim() ? meta.quote.trim().slice(0, 500) : undefined,
+        area: validArea(meta.area),
       },
     };
 
