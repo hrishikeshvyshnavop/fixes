@@ -1288,6 +1288,7 @@ const THREAD_PARAM = "fixes_thread";
           },
         }),
       });
+      comment.authorAvatarUrl ??= me?.avatarUrl ?? null; // your photo shows right away, not after the next refresh
       all = [comment, ...all];
       markSeen(comment);
       texts.new = "";
@@ -1316,6 +1317,7 @@ const THREAD_PARAM = "fixes_thread";
         method: "POST",
         body: JSON.stringify({ key: KEY, body, attachments: files }),
       });
+      reply.authorAvatarUrl ??= me?.avatarUrl ?? null;
       t.replies.push(reply);
       markSeen(t);
       texts[k] = "";

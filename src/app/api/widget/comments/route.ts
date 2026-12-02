@@ -91,6 +91,6 @@ export function POST(req: Request) {
     const [created] = await db.insert(schema.comments).values(row).returning();
     const attachments = await linkAttachments(b.attachments, { projectId: project.id, uploaderId: user.id, commentId: created.id });
     const { screenshot: shot, ...rest } = created;
-    return json(req, { comment: { ...rest, hasScreenshot: !!shot, attachments, reactions: [], replies: [] } }, 201);
+    return json(req, { comment: { ...rest, authorAvatarUrl: user.avatarUrl ?? null, hasScreenshot: !!shot, attachments, reactions: [], replies: [] } }, 201);
   });
 }

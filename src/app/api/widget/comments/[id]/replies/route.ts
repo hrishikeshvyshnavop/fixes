@@ -35,6 +35,6 @@ export function POST(req: Request, { params }: { params: Promise<{ id: string }>
       })
       .returning();
     const attachments = await linkAttachments(b.attachments, { projectId: project.id, uploaderId: user.id, commentId: id, replyId: reply.id });
-    return json(req, { reply: { ...reply, attachments, reactions: [] } }, 201);
+    return json(req, { reply: { ...reply, authorAvatarUrl: user.avatarUrl ?? null, attachments, reactions: [] } }, 201);
   });
 }
