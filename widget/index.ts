@@ -155,7 +155,7 @@ const THREAD_PARAM = "fixes_thread";
     invites: { id: string; email: string; expiresAt: string; canRevoke: boolean }[];
     join?: { enabled: boolean; token?: string; canManage: boolean }; // anyone with the link can join
   };
-  let menuView: "actions" | "share" | "settings" = "actions";
+  let menuView: "actions" | "share" | "settings" | "size" = "actions";
   let prefs: Prefs = { shortcuts: true, showPins: true, showResolved: false, inboxFilter: "open" };
   let access: Access | null = null;
   let shareResult: { ok: boolean; text: string; link?: string } | null = null;
@@ -2085,7 +2085,7 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   // ---------- docked pill + menu ----------
-  type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; value?: string; danger?: boolean; ext?: boolean; run: () => void };
+  type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; value?: string; danger?: boolean; ext?: boolean; isNew?: boolean; run: () => void };
 
   const hideItem = (): MenuItem => ({ id: "hide", label: "Hide toolbar", icon: "eyeOff", kbd: "Ctrl .", run: () => setHidden(true) });
 
@@ -2311,12 +2311,134 @@ const THREAD_PARAM = "fixes_thread";
         title: "Tools",
         items: [
           ...tools,
+          { id: "size", label: "Window size", icon: "resize", isNew: !store.get(SIZE_SEEN_KEY), run: openSize },
           themeItem(),
           hideItem(),
           { id: "settings", label: "Settings", icon: "settings", run: openSettings },
         ],
       },
       { title: "Account", items: [{ id: "signout", label: "Sign out", icon: "logout", danger: true, run: () => (close(), signOut()) }] },
+    ];
+  }
+
+  // ---------- window size: preview the site at device sizes ----------
+  // A page can only resize a window it opened, so the first pick opens this page in its own window at
+  // that size; inside that window, later picks resize it in place.
+  const SIZE_SEEN_KEY = "fb_seen_window_size"; // the "New" badge goes once the feature has been opened
+  const SIZE_WINDOW = "fixes-window-size";
+  const SIZE_PRESETS: { group: string; items: [string, number, number][] }[] = [
+    { group: "Phone", items: [["Small phone", 360, 640], ["iPhone 15", 393, 852], ["iPhone 15 Pro Max", 430, 932], ["Pixel 8", 412, 915]] },
+    { group: "Tablet", items: [["iPad mini", 768, 1024], ["iPad Air", 820, 1180], ["iPad Pro 12.9″", 1024, 1366]] },
+    { group: "Desktop", items: [["Laptop", 1280, 800], ["MacBook Air", 1440, 900], ["Desktop HD", 1920, 1080]] },
+  ];
+  const inSizeWindow = () => window.name === SIZE_WINDOW && !!window.opener;
+  let sizeTarget: { w: number; h: number } | null = null; // last size picked, for the "current" mark
+
+  function openSize() {
+    store.set(SIZE_SEEN_KEY, "1");
+    accountMenu = true;
+    menuView = "size";
+    inbox = inspecting = false;
+    inspected = null;
+    texts["size-w"] ??= String(innerWidth);
+    texts["size-h"] ??= String(innerHeight);
+    render();
+  }
+
+  function applySize(w: number, hgt: number) {
+    if (!Number.isFinite(w) || !Number.isFinite(hgt)) return flash("Enter a width and height in pixels");
+    w = Math.round(clamp(w, 240, 7680));
+    hgt = Math.round(clamp(hgt, 240, 4320));
+    sizeTarget = { w, h: hgt };
+    // Ask for the page area (viewport) to be w × h; the window frame comes on top of that.
+    const fit = (win: Window) => {
+      try {
+        win.resizeBy(w - win.innerWidth, hgt - win.innerHeight);
+      } catch {
+        /* not allowed */
+      }
+    };
+    if (inSizeWindow()) {
+      fit(window);
+      setTimeout(() => {
+        const off = Math.abs(innerWidth - w) > 2 || Math.abs(innerHeight - hgt) > 2;
+        flash(off ? `Resized to ${innerWidth} × ${innerHeight}; your screen may be too small for ${w} × ${hgt}` : `Window set to ${w} × ${hgt}`);
+        render();
+      }, 150);
+      return;
+    }
+    const win = window.open(location.href, SIZE_WINDOW, `popup,width=${w},height=${hgt}`);
+    if (!win) return flash("Your browser blocked the window. Allow pop-ups for this site and try again.");
+    try {
+      win.addEventListener("load", () => fit(win));
+    } catch {
+      /* another origin: the size from window.open stands */
+    }
+    fit(win); // an already-open size window gets resized right away
+    win.focus();
+    flash(`Opened this page at ${w} × ${hgt}`);
+  }
+
+  function sizeView(): Child[] {
+    const back = () => ((menuView = "actions"), (autofocusKey = "menu"), render());
+    const near = (w: number, hgt: number) => Math.abs(innerWidth - w) <= 2 && Math.abs(innerHeight - hgt) <= 2;
+    const current = (w: number, hgt: number) => (inSizeWindow() ? near(w, hgt) : sizeTarget?.w === w && sizeTarget?.h === hgt);
+    const num = (key: string, label: string) => {
+      const input = h("input", { className: "size-input mono", type: "number", min: "240", max: "7680", inputmode: "numeric", "aria-label": label, "data-key": key }) as HTMLInputElement;
+      input.value = texts[key] ?? "";
+      input.addEventListener("input", () => (texts[key] = input.value));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyCustom();
+        }
+      });
+      return input;
+    };
+    const applyCustom = () => applySize(parseInt(texts["size-w"] ?? "", 10), parseInt(texts["size-h"] ?? "", 10));
+    return [
+      h(
+        "div",
+        { className: "cmd-head share-head" },
+        h("button", { className: "icon-btn", title: "Back (Esc)", "aria-label": "Back", onclick: back }, icon("back")),
+        h(
+          "div",
+          { className: "share-title" },
+          h("b", {}, "Window size", h("span", { className: "new-badge" }, "New")),
+          h("span", {}, inSizeWindow() ? "Resizes this preview window" : "Opens this page in a window of that size"),
+        ),
+      ),
+      h(
+        "div",
+        { className: "cmd-body share-body set-body" },
+        h("div", { className: "size-now" }, "Current page area", h("b", { className: "mono" }, `${innerWidth} × ${innerHeight}`)),
+        ...SIZE_PRESETS.flatMap(({ group, items }) => [
+          h("div", { className: "share-sec" }, h("span", {}, group)),
+          h(
+            "div",
+            { className: "set-card size-list" },
+            ...items.map(([name, w, hgt]) =>
+              h(
+                "button",
+                { className: `size-opt ${current(w, hgt) ? "on" : ""}`, onclick: () => applySize(w, hgt) },
+                h("span", { className: "grow" }, name),
+                h("span", { className: "mono dim" }, `${w} × ${hgt}`),
+                current(w, hgt) && icon("check"),
+              ),
+            ),
+          ),
+        ]),
+        h("div", { className: "share-sec" }, h("span", {}, "Custom")),
+        h(
+          "div",
+          { className: "set-card size-custom" },
+          num("size-w", "Width in pixels"),
+          h("span", { className: "dim" }, "×"),
+          num("size-h", "Height in pixels"),
+          h("button", { className: "ag-btn primary", onclick: applyCustom }, "Apply"),
+        ),
+        h("p", { className: "size-note" }, "Sizes are the page area (viewport), in CSS pixels. Windows can't be bigger than your screen."),
+      ),
     ];
   }
 
@@ -2710,6 +2832,8 @@ const THREAD_PARAM = "fixes_thread";
       return h("div", { "data-fx": "menu", className: `cmd dk share${enter("menu")}`, role: "dialog", "aria-label": "Share access" }, ...shareView());
     if (menuView === "settings")
       return h("div", { "data-fx": "menu", className: `cmd dk share settings${enter("menu")}`, role: "dialog", "aria-label": "Settings" }, ...settingsView());
+    if (menuView === "size")
+      return h("div", { "data-fx": "menu", className: `cmd dk share settings size${enter("menu")}`, role: "dialog", "aria-label": "Window size" }, ...sizeView());
 
     let n = -1;
     return h(
@@ -2741,6 +2865,7 @@ const THREAD_PARAM = "fixes_thread";
                 icon(i.icon),
                 h("span", { className: "label" }, i.label),
                 i.badge && h("span", { className: "count" }, i.badge),
+                i.isNew && h("span", { className: "new-badge" }, "New"),
                 themeValue(i),
                 kbdCaps(i.kbd),
                 i.ext && h("span", { className: "ext" }, icon("external")),
@@ -2839,7 +2964,7 @@ const THREAD_PARAM = "fixes_thread";
             icon("x"),
           )
         : h("button", { className: "tb", title, "aria-label": title, "aria-expanded": "false", onclick }, icon(name), extra);
-    const toolbarBtn = panelBtn("menu", "Toolbar", menuView === "share" ? "Share access" : menuView === "settings" ? "Settings" : "Toolbar", accountMenu, () => {
+    const toolbarBtn = panelBtn("menu", "Toolbar", menuView === "share" ? "Share access" : menuView === "settings" ? "Settings" : menuView === "size" ? "Window size" : "Toolbar", accountMenu, () => {
       accountMenu = !accountMenu;
       menuView = "actions";
       if (accountMenu) {

@@ -247,6 +247,25 @@ textarea::placeholder { color: var(--muted-foreground); }
 .ag-note { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; white-space: pre-wrap; word-wrap: break-word; }
 .ag-result { margin-top: 4px; font-size: 11.5px; white-space: pre-wrap; word-wrap: break-word; }
 .ag-result.failed { color: var(--destructive); }
+/* ---------- window size ---------- */
+.new-badge { display: inline-flex; align-items: center; height: 16px; padding: 0 6px; margin-left: 6px; border-radius: 999px;
+  background: #3b82f6; color: #fff; font-size: 10px; font-weight: 600; letter-spacing: .02em; line-height: 1; vertical-align: middle; }
+.cmd-item .new-badge { margin-left: auto; }
+.size-now { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 2px 4px; font-size: 12px; color: var(--muted-foreground); }
+.size-now b { color: var(--foreground); font-weight: 500; }
+.size-list { padding: 4px; }
+.size-opt { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--foreground); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.size-opt:hover { background: rgb(var(--dk-ink) / .06); }
+.size-opt.on { background: rgb(var(--dk-ink) / .08); }
+.size-opt .dim, .size-custom .dim { color: var(--muted-foreground); font-size: 12px; }
+.size-opt svg { width: 14px; height: 14px; color: var(--success); }
+.size-custom { display: flex; align-items: center; gap: 8px; padding: 8px; }
+.size-input { width: 0; flex: 1; height: 30px; padding: 0 8px; border: 1px solid var(--input); border-radius: 7px; background: rgb(var(--dk-ink) / .03);
+  color: var(--foreground); font-size: 12.5px; outline: none; }
+.size-input:focus { border-color: var(--ring); }
+.size-custom .ag-btn { flex: 0 0 auto; }
+.size-note { margin: 8px 2px 2px; color: var(--muted-foreground); font-size: 11.5px; line-height: 1.4; }
 /* ---------- attachments ---------- */
 .box .icon-btn.attach { flex-shrink: 0; }
 .att-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
