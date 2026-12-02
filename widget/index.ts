@@ -1236,7 +1236,9 @@ const THREAD_PARAM = "fixes_thread";
     run("new", async () => {
       const body = (texts.new ?? "").trim();
       if (!body) return;
-      const screenshot = d.noShot ? null : await ensureShot(d);
+      // Post right away. Capturing the page can take seconds, so the screenshot follows afterwards
+      // (unless it's already been taken for the details preview).
+      const screenshot = d.noShot ? null : (d.shot ?? null);
       const { comment } = await api<{ comment: Thread }>("/api/widget/comments", {
         method: "POST",
         body: JSON.stringify({
@@ -1266,6 +1268,14 @@ const THREAD_PARAM = "fixes_thread";
       draft = null;
       commenting = false;
       activeId = comment.id;
+      if (!d.noShot && !screenshot)
+        ensureShot(d)
+          .then((shot) => {
+            if (!shot) return;
+            comment.hasScreenshot = true;
+            return api(`/api/widget/comments/${comment.id}`, { method: "PATCH", body: JSON.stringify({ key: KEY, screenshot: shot }) });
+          })
+          .catch((e) => console.warn("[feedback] screenshot upload failed", e));
     });
 
   const postReply = (t: Thread) =>

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb, schema } from "@/db";
 import { requireWidgetUser } from "@/lib/widget-auth";
 import { ApiError, handle, json, num, preflight, projectForKey, str } from "@/lib/widget-api";
@@ -35,6 +35,17 @@ export function PATCH(req: Request, { params }: { params: Promise<{ id: string }
         .where(where)
         .returning({ id: schema.comments.id, selector: schema.comments.selector });
       return json(req, updated);
+    }
+
+    // Screenshot taken after the comment was posted (the widget posts first so sending is instant) — author only, once.
+    if (b.screenshot !== undefined) {
+      if (typeof b.screenshot !== "string" || !b.screenshot.startsWith("data:image/")) throw new ApiError(400, "screenshot must be an image data URL");
+      if (b.screenshot.length > 3_000_000) throw new ApiError(413, "screenshot is too large");
+      const [c] = await db.select({ authorId: schema.comments.authorId }).from(schema.comments).where(where);
+      if (!c) throw new ApiError(404, "Comment not found");
+      if (c.authorId !== user.id) throw new ApiError(403, "Only the author can add the screenshot");
+      await db.update(schema.comments).set({ screenshot: b.screenshot }).where(and(where, isNull(schema.comments.screenshot)));
+      return json(req, { id, hasScreenshot: true });
     }
 
     // Priority (P0–P3) — any member.
