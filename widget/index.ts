@@ -53,17 +53,31 @@ type Thread = {
   authorAvatarUrl?: string | null;
   editedAt: string | null;
   status: "open" | "resolved";
-  meta: { quote?: string; element?: string; elementText?: string; area?: Area };
+  meta: { quote?: string; element?: string; elementText?: string; area?: Area; change?: QuickChange };
+  /** "working" while an AI assistant is on it (set over MCP), with its note. */
+  agentStatus?: "working" | null;
+  agentNote?: string | null;
   createdAt: string;
   hasScreenshot: boolean;
   reactions: Reaction[];
   replies: Reply[];
 };
 // Settings synced to the person's account (same as the dashboard's Settings → Preferences).
-type Prefs = { theme?: "system" | "light" | "dark"; shortcuts: boolean; showPins: boolean; showResolved: boolean; inboxFilter: "open" | "resolved" | "all" };
+type ToolbarLink = { id: string; label: string; url: string };
+type Prefs = {
+  theme?: "system" | "light" | "dark";
+  shortcuts: boolean;
+  showPins: boolean;
+  showResolved: boolean;
+  inboxFilter: "open" | "resolved" | "all";
+  toolbar?: string[]; // items always on the toolbar, in order; unset = DEFAULT_TOOLBAR
+  links?: ToolbarLink[];
+};
 type Me = { id: string; name: string; email: string; role: "owner" | "member"; avatarUrl?: string | null; prefs?: Prefs };
 type Member = { id: string; name: string; email: string; avatarUrl?: string | null };
 type Anchor = { selector: string; offsetX: number; offsetY: number; pageX: number; pageY: number };
+/** A quick edit made on the page: new text for an element, or a request to remove it. */
+type QuickChange = { kind: "text"; before: string; after: string } | { kind: "delete"; text?: string };
 /** Size (px) of a dragged-out area; the anchor point is its top-left corner. */
 type Area = { w: number; h: number };
 type Details = { label: string; size: string; text: string };
@@ -76,6 +90,7 @@ type Draft = Anchor & {
   noShot?: boolean; // user turned the screenshot off
   showDetails?: boolean; // element details expanded in the composer
   area?: Area; // set when the comment is on a dragged-out area rather than a single point
+  change?: QuickChange; // set when the comment is a quick edit
 };
 type Pos = { h: "left" | "right"; x: number; v: "top" | "bottom"; y: number };
 
@@ -174,6 +189,15 @@ const THREAD_PARAM = "fixes_thread";
   const errors: Record<string, string> = {};
   let busy: Record<string, boolean> = {};
   let agentOpen = false; // the "Commit" panel (requests to the AI assistant)
+  // An AI assistant watching this project's comments over MCP (watch_feedback), and when it last checked in.
+  let agent: { name: string; seenAt: string } | null = null;
+  let lastLoad = 0;
+  // Quick edit: pick an element, then change its text or mark it for removal; the change becomes a comment.
+  let quickEdit = false;
+  let qe: { el: HTMLElement; phase: "menu" | "text"; html: string; before: string } | null = null;
+  let qeBarEl: HTMLElement | null = null;
+  // The page shows a quick edit while its comment is being written; undone once it's sent or dropped.
+  let qeRestore: { d: Draft; undo: () => void } | null = null;
   let agentRequests: AgentRequest[] | null = null;
   let agentTimer = 0;
   const uploads: Record<string, Upload[]> = {}; // files picked per box, survive re-renders
@@ -391,7 +415,11 @@ const THREAD_PARAM = "fixes_thread";
     loading = true;
     try {
       const q = new URLSearchParams({ key: KEY!, url: location.href, scope: "all" });
-      const data = await api<{ comments: Thread[]; user: Me | null; project?: { name: string; prefix: string } }>(`/api/widget/comments?${q}`);
+      lastLoad = Date.now();
+      const data = await api<{ comments: Thread[]; user: Me | null; project?: { name: string; prefix: string }; agent?: { name: string; seenAt: string } | null }>(
+        `/api/widget/comments?${q}`,
+      );
+      agent = data.agent ?? null;
       if (!data.user && store.get(TOKEN_KEY)) return signedOut("Your session ended. Sign in again to comment.");
       const wasSignedOut = !me;
       me = data.user;
@@ -884,29 +912,52 @@ const THREAD_PARAM = "fixes_thread";
     return path.includes(host) && !path.includes(catcher);
   };
 
-  // The catcher sits over the page, so scroll whatever scrollable element is under it (inner panels
-  // don't get the wheel otherwise). With nothing to scroll, the browser scrolls the page as usual.
+  // The catcher sits over the page, so it does the scrolling itself: the innermost scrollable element
+  // under the pointer that can still move that way (an inner panel, or <body> on sites that scroll
+  // it), else the page. Leaving it to the browser failed on sites where <body> is the scroller: the
+  // wheel over a fixed layer goes to the viewport, which can't scroll there.
   function canScroll(el: Element, dx: number, dy: number) {
     const cs = getComputedStyle(el);
     const y = /(auto|scroll|overlay)/.test(cs.overflowY) && (dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1);
     const x = /(auto|scroll|overlay)/.test(cs.overflowX) && (dx < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
     return (dy !== 0 && y) || (dx !== 0 && x);
   }
+  function scrollUnder(x: number, y: number, dx: number, dy: number) {
+    const page = document.scrollingElement ?? document.documentElement;
+    for (let el = targetAt(x, y); el && el !== page; el = el.parentElement) {
+      if (canScroll(el, dx, dy)) return el.scrollBy({ left: dx, top: dy });
+    }
+    window.scrollBy({ left: dx, top: dy });
+  }
   catcher.addEventListener(
     "wheel",
     (e) => {
+      if (e.ctrlKey) return; // Ctrl + wheel and trackpad pinch zoom the page as usual
+      e.preventDefault();
       const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
       const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * k;
       const dy = (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * k;
-      for (let el = targetAt(e.clientX, e.clientY); el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-        if (!canScroll(el, dx, dy)) continue;
-        e.preventDefault();
-        el.scrollBy({ left: dx, top: dy });
-        return;
-      }
+      scrollUnder(e.clientX, e.clientY, dx, dy);
     },
     { passive: false },
   );
+  // Touch screens: a one-finger swipe on the catcher scrolls too (a tap still picks).
+  let touchAt: { x: number; y: number } | null = null;
+  catcher.addEventListener("touchstart", (e) => {
+    touchAt = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  });
+  catcher.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!touchAt || e.touches.length !== 1) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      scrollUnder(t.clientX, t.clientY, touchAt.x - t.clientX, touchAt.y - t.clientY);
+      touchAt = { x: t.clientX, y: t.clientY };
+    },
+    { passive: false },
+  );
+  catcher.addEventListener("touchend", () => (touchAt = null));
   const editable = (el: EventTarget | null) =>
     el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 
@@ -991,7 +1042,7 @@ const THREAD_PARAM = "fixes_thread";
       hlLabel.style.top = `${r.top > 26 ? r.top - 24 : Math.min(innerHeight - 22, r.top + r.height + 4)}px`;
       return;
     }
-    if ((!commenting && !inspecting) || draft) return;
+    if ((!commenting && !inspecting && !(quickEdit && !qe)) || draft) return;
     // Not while dragging something, and not over the widget itself (targetAt briefly hides it).
     if (boxDrag || pinDrag || drag || ownEvent(e)) return;
     const el = targetAt(e.clientX, e.clientY);
@@ -1059,11 +1110,31 @@ const THREAD_PARAM = "fixes_thread";
       render();
     }
     // Clicking anywhere on the page closes the open comment, and an unsent new one with nothing typed.
-    if (!commenting && !inspecting && (activeId || (draft && !(texts.new ?? "").trim()))) {
+    const emptyDraft = !!draft && !(texts.new ?? "").trim() && !draft.change && !uploadedIds("new").length;
+    if (!commenting && !inspecting && !quickEdit && (activeId || emptyDraft)) {
       activeId = null;
       editing = null;
-      if (draft && !(texts.new ?? "").trim()) draft = null;
+      if (emptyDraft) draft = null;
       render();
+    }
+    if (quickEdit) {
+      if (qe?.phase === "text") {
+        if (qe.el.contains(e.target as Node)) return; // moving the caret in the text being edited
+        e.preventDefault();
+        e.stopPropagation();
+        return finishTextEdit(); // clicking away keeps the edit
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (qe) {
+        cancelQuickEdit();
+        return render();
+      }
+      const el = targetAt(e.clientX, e.clientY);
+      if (!(el instanceof HTMLElement) || el === document.documentElement || el === document.body) return;
+      qe = { el, phase: "menu", html: el.innerHTML, before: (el.innerText ?? "").trim() };
+      hlLabel.style.display = "none";
+      return render();
     }
     if (inspecting) {
       e.preventDefault();
@@ -1084,8 +1155,11 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   // Swallow mousedown/up so links and buttons don't react while picking.
+  /** Picking mode is on and this event isn't inside the text being edited in place. */
+  const picking = (e: Event) =>
+    (commenting || inspecting || quickEdit) && !ownEvent(e) && !(qe?.phase === "text" && qe.el.contains(e.target as Node));
   function swallow(e: Event) {
-    if ((commenting || inspecting) && !ownEvent(e)) {
+    if (picking(e)) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -1093,12 +1167,12 @@ const THREAD_PARAM = "fixes_thread";
   // Keep pointer events from the page too, so its dialogs and menus don't take a pick as an
   // "outside click" and close. (No preventDefault: that would cancel the mouse events above.)
   function isolate(e: Event) {
-    if ((commenting || inspecting) && !ownEvent(e)) e.stopPropagation();
+    if (picking(e)) e.stopPropagation();
   }
 
   // Select text on the page → a "Comment" bubble appears above it.
   function onMouseUp(e: MouseEvent) {
-    if (ownEvent(e) || !me || commenting || inspecting || draft) return;
+    if (ownEvent(e) || !me || commenting || inspecting || quickEdit || draft) return;
     setTimeout(() => {
       const sel = getSelection();
       const text = sel?.toString().trim() ?? "";
@@ -1133,7 +1207,9 @@ const THREAD_PARAM = "fixes_thread";
       if (areaDrag) {
         areaDrag = null;
         areaBox.style.display = "none";
-      } else if (inboxMenu) inboxMenu = false;
+      } else if (qe) cancelQuickEdit();
+      else if (quickEdit) quickEdit = false;
+      else if (inboxMenu) inboxMenu = false;
       else if (inbox && inboxSearch !== null) inboxSearch = null;
       else if (mention) mention = null;
       else if (reactFor) reactFor = null;
@@ -1175,6 +1251,12 @@ const THREAD_PARAM = "fixes_thread";
     } else if (k === "x") {
       e.preventDefault();
       toggleInspect();
+    } else if (k === "e" && me) {
+      e.preventDefault();
+      toggleQuickEdit();
+    } else if (k === "w" && me) {
+      e.preventDefault();
+      toggleSize();
     } else if (k === "h" && me) {
       e.preventDefault();
       togglePins();
@@ -1183,6 +1265,8 @@ const THREAD_PARAM = "fixes_thread";
 
   function toggleInspect() {
     inspecting = !inspecting;
+    quickEdit = false;
+    cancelQuickEdit();
     agentOpen = false;
     inspected = null;
     commenting = false;
@@ -1212,6 +1296,8 @@ const THREAD_PARAM = "fixes_thread";
       return render();
     }
     commenting = !commenting;
+    quickEdit = false;
+    cancelQuickEdit();
     inspecting = false;
     inspected = null;
     draft = null;
@@ -1260,7 +1346,7 @@ const THREAD_PARAM = "fixes_thread";
       const body = (texts.new ?? "").trim();
       if (uploading("new")) throw new Error("Wait for the files to finish uploading");
       const files = uploadedIds("new");
-      if (!body && !files.length) return;
+      if (!body && !files.length && !d.change) return;
       // Post right away. Capturing the page can take seconds, so the screenshot follows afterwards
       // (unless it's already been taken for the details preview).
       const screenshot = d.noShot ? null : (d.shot ?? null);
@@ -1285,6 +1371,7 @@ const THREAD_PARAM = "fixes_thread";
             element: d.details.label,
             quote: d.quote,
             area: d.area,
+            change: d.change,
           },
         }),
       });
@@ -1441,6 +1528,147 @@ const THREAD_PARAM = "fixes_thread";
 
   const plain = (body: string) => body.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/`([^`\n]+)`/g, "$1");
 
+  // ---------- quick edit: change text or remove an element, sent as a comment ----------
+  const agentLive = () => !!agent && Date.now() - Date.parse(agent.seenAt) < 60_000;
+  const agentWorking = () => all.some((t) => t.agentStatus === "working" && t.status === "open");
+
+  function toggleQuickEdit() {
+    if (!me) return toggleCommenting(); // signed out: opens sign-in
+    quickEdit = !quickEdit;
+    cancelQuickEdit();
+    commenting = inspecting = false;
+    inspected = null;
+    draft = null;
+    accountMenu = inbox = agentOpen = false;
+    highlight.style.display = hlLabel.style.display = "none";
+    render();
+  }
+
+  /** Drop the picked element (and any unfinished text edit, restoring it). */
+  function cancelQuickEdit() {
+    if (!qe) return;
+    if (qe.phase === "text") {
+      qe.el.removeAttribute("contenteditable");
+      qe.el.innerHTML = qe.html;
+    }
+    qe = null;
+    highlight.style.display = "none";
+  }
+
+  function editText() {
+    if (!qe) return;
+    const el = qe.el;
+    qe.phase = "text";
+    el.setAttribute("contenteditable", "plaintext-only");
+    if (el.contentEditable !== "plaintext-only") el.setAttribute("contenteditable", "true");
+    el.addEventListener("keydown", (e) => {
+      if (qe?.el !== el) return;
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        finishTextEdit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelQuickEdit();
+        render();
+      }
+    });
+    render();
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }
+
+  function finishTextEdit() {
+    if (!qe || qe.phase !== "text") return;
+    const { el, html, before } = qe;
+    const after = (el.innerText ?? "").trim();
+    el.removeAttribute("contenteditable");
+    getSelection()?.removeAllRanges();
+    qe = null;
+    quickEdit = false;
+    if (after === before) {
+      el.innerHTML = html;
+      flash("No change");
+      return render();
+    }
+    changeDraft(el, { kind: "text", before, after }, () => (el.innerHTML = html));
+  }
+
+  function removeElement() {
+    if (!qe) return;
+    const el = qe.el;
+    const prev = el.getAttribute("style");
+    // Previewed, not removed: faded with a red outline until the comment is sent or dropped.
+    el.style.setProperty("opacity", "0.3", "important");
+    el.style.setProperty("outline", "2px dashed #ef4444", "important");
+    el.style.setProperty("outline-offset", "2px", "important");
+    qe = null;
+    quickEdit = false;
+    changeDraft(el, { kind: "delete", text: (el.innerText ?? "").trim().replace(/\s+/g, " ").slice(0, 500) || undefined }, () =>
+      prev === null ? el.removeAttribute("style") : el.setAttribute("style", prev),
+    );
+  }
+
+  /** Open the comment box for a quick edit, pinned to the element's top-left corner. */
+  function changeDraft(el: HTMLElement, change: QuickChange, undo: () => void) {
+    const r = el.getBoundingClientRect();
+    commenting = false;
+    startDraft(el, r.left, r.top, r);
+    if (!draft) return undo();
+    draft.change = change;
+    draft.details = { ...draft.details, label: `${change.kind === "text" ? "Text change in" : "Remove"} ${draft.details.label}` };
+    qeRestore = { d: draft, undo };
+    render();
+  }
+
+  function quickEditBar() {
+    const q = qe!;
+    const d = describe(q.el);
+    const bar = h("div", { className: "qe-bar dk", role: "toolbar", "aria-label": "Quick edit" });
+    if (q.phase === "menu")
+      bar.append(
+        h("span", { className: "qe-label mono", title: d.label }, d.label),
+        h("button", { className: "qe-btn", disabled: !q.before, title: q.before ? "Change this text" : "No text to edit", onclick: editText }, icon("pencil"), "Edit text"),
+        h("button", { className: "qe-btn danger", onclick: removeElement }, icon("trash"), "Remove"),
+        iconBtn("x", "Cancel (Esc)", () => (cancelQuickEdit(), render())),
+      );
+    else
+      bar.append(
+        h("span", { className: "qe-label" }, "Editing text", h("span", { className: "kbd" }, "Enter"), "to finish"),
+        h("button", { className: "qe-btn primary", onclick: finishTextEdit }, icon("check"), "Done"),
+        iconBtn("x", "Cancel (Esc)", () => (cancelQuickEdit(), render())),
+      );
+    return bar;
+  }
+
+  /** Keep the picked element outlined and its bar beside it while the page scrolls. */
+  function placeQuickEdit() {
+    if (!qe || !qeBarEl) return;
+    const r = qe.el.getBoundingClientRect();
+    Object.assign(highlight.style, { display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const bw = qeBarEl.offsetWidth || 260;
+    qeBarEl.style.left = `${clamp(r.left, 8, innerWidth - bw - 8)}px`;
+    qeBarEl.style.top = `${r.top > 52 ? r.top - 44 : Math.min(innerHeight - 44, r.bottom + 8)}px`;
+  }
+
+  /** How a quick edit reads in the comment box and the thread. */
+  function changeView(c: QuickChange) {
+    return c.kind === "text"
+      ? h(
+          "div",
+          { className: "qc" },
+          h("div", { className: "qc-k" }, icon("pencil"), "Text change"),
+          h("div", { className: "qc-before" }, c.before || "(empty)"),
+          h("div", { className: "qc-after" }, c.after || "(empty)"),
+        )
+      : h("div", { className: "qc del" }, h("div", { className: "qc-k" }, icon("trash"), "Remove this element"), c.text && h("div", { className: "qc-before" }, c.text));
+  }
+
   // ---------- attachments ----------
   const MAX_FILE = 3 * 1024 * 1024;
   const MAX_FILES = 5;
@@ -1585,8 +1813,12 @@ const THREAD_PARAM = "fixes_thread";
     );
   }
   /** Text for previews: the body, or the attached files' names when there's no text. */
-  const summary = (m: { body: string; attachments?: Attachment[] }) =>
-    m.body || (m.attachments?.length ? `📎 ${m.attachments.map((a) => a.name).join(", ")}` : "");
+  const summary = (m: { body: string; attachments?: Attachment[]; meta?: { change?: QuickChange } }) => {
+    if (m.body) return m.body;
+    const c = m.meta?.change;
+    if (c) return c.kind === "text" ? `✎ “${c.after}”` : "Remove this element";
+    return m.attachments?.length ? `📎 ${m.attachments.map((a) => a.name).join(", ")}` : "";
+  };
 
   // ---------- text box with @mention autocomplete ----------
   function mentionMatches() {
@@ -1729,7 +1961,7 @@ const THREAD_PARAM = "fixes_thread";
 
     const box = textBox("new", members.length > 1 ? "Add a comment… @ to mention" : "Add a comment…", () => postComment(d), { autofocus: true, send: false, attach: true });
     const send = h("button", { className: "c-send", title: "Send (Enter)", "aria-label": "Send", onclick: () => postComment(d) }, icon("arrowUp"));
-    const syncSend = () => (send.disabled = !canSend("new"));
+    const syncSend = () => (send.disabled = !(canSend("new") || (!!d.change && !busy.new && !uploading("new"))));
     syncSend();
     box.addEventListener("input", syncSend);
 
@@ -1749,6 +1981,7 @@ const THREAD_PARAM = "fixes_thread";
       "div",
       { "data-fx": "composer", className: `card composer dk${enter("composer")}`, role: "dialog", "aria-label": "New comment" },
       d.quote && h("div", { className: "c-quote" }, `“${d.quote}”`),
+      d.change && h("div", { className: "c-change" }, changeView(d.change)),
       box,
       errors.new && h("div", { className: "err" }, errors.new),
       d.showDetails && details,
@@ -1896,8 +2129,17 @@ const THREAD_PARAM = "fixes_thread";
       h(
         "div",
         { className: "card-body" },
+        t.agentStatus === "working" &&
+          t.status === "open" &&
+          h(
+            "div",
+            { className: "ai-banner", role: "status" },
+            h("span", { className: "live-dot" }),
+            h("div", {}, h("b", {}, `${agent?.name ?? "AI assistant"} is working on this`), t.agentNote && h("span", {}, t.agentNote)),
+          ),
         t.meta?.quote && h("div", { className: "quote" }, `“${t.meta.quote}”`),
         t.meta?.element && h("span", { className: "el-chip mono", title: t.selector }, t.meta.element),
+        t.meta?.change && changeView(t.meta.change),
         message(t, t, false),
         ...t.replies.map((r) => message(t, r, true)),
       ),
@@ -2027,6 +2269,7 @@ const THREAD_PARAM = "fixes_thread";
             { className: "item-top" },
             h("b", {}, t.authorName),
             h("span", { className: "when" }, ago(t.createdAt)),
+            t.agentStatus === "working" && t.status === "open" && h("span", { className: "ai-chip", title: t.agentNote ?? "" }, `${agent?.name ?? "AI"} working`),
             u && h("span", { className: "udot", title: "Unread" }),
           ),
           h("div", { className: "item-body" }, plain(summary(t))),
@@ -2088,6 +2331,66 @@ const THREAD_PARAM = "fixes_thread";
 
   // ---------- docked pill + menu ----------
   type MenuItem = { id: string; label: string; icon: IconName; kbd?: string; badge?: string; value?: string; danger?: boolean; ext?: boolean; isNew?: boolean; run: () => void };
+
+  // ---------- customizable toolbar: pin items, order them, add links ----------
+  // Everything that can live on the pill. The Toolbar (menu) button always comes last and can't be removed.
+  const TOOL_CATALOG: [id: string, label: string, icon: IconName][] = [
+    ["comment", "Comment", "comment"],
+    ["edit", "Quick edit", "pencil"],
+    ["inbox", "Comments", "inbox"],
+    ["inspect", "Inspect CSS", "inspect"],
+    ["commit", "Commit & push", "gitCommit"],
+    ["size", "Window size", "resize"],
+    ["share", "Share access", "userPlus"],
+    ["pins", "Show / hide pins", "eye"],
+    ["resolved", "Resolved comments", "checkCircle"],
+    ["theme", "Theme", "sun"],
+    ["settings", "Settings", "settings"],
+    ["hide", "Hide toolbar", "eyeOff"],
+  ];
+  const DEFAULT_TOOLBAR = ["comment", "edit", "inbox", "inspect", "commit"];
+  const links = (): ToolbarLink[] => prefs.links ?? [];
+  const linkFor = (id: string) => (id.startsWith("link:") ? links().find((l) => `link:${l.id}` === id) : undefined);
+  const toolInfo = (id: string): { label: string; icon: IconName } | null => {
+    const c = TOOL_CATALOG.find(([t]) => t === id);
+    if (c) return { label: c[1], icon: c[2] };
+    const l = linkFor(id);
+    return l ? { label: l.label, icon: "link" } : null;
+  };
+  /** The items on the pill, in order. */
+  const pinned = () => (prefs.toolbar ?? DEFAULT_TOOLBAR).filter((id) => !!toolInfo(id));
+  const pinnable = (id: string) => !!toolInfo(id);
+  function togglePinned(id: string) {
+    const list = pinned();
+    const on = list.includes(id);
+    savePrefs({ toolbar: on ? list.filter((x) => x !== id) : [...list, id] });
+    flash(on ? `Unpinned ${toolInfo(id)?.label} from the toolbar` : `Pinned ${toolInfo(id)?.label} to the toolbar`);
+  }
+  function movePinned(id: string, to: number) {
+    const list = pinned().filter((x) => x !== id);
+    list.splice(Math.max(0, Math.min(to, list.length)), 0, id);
+    savePrefs({ toolbar: list });
+  }
+  function addLink() {
+    const label = (texts["link-label"] ?? "").trim();
+    let raw = (texts["link-url"] ?? "").trim();
+    if (!label || !raw) return (errors.links = "Add a name and a URL"), render();
+    if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
+    let url: string;
+    try {
+      url = new URL(raw).toString();
+    } catch {
+      return (errors.links = "That doesn't look like a URL"), render();
+    }
+    const id = Date.now().toString(36);
+    errors.links = "";
+    texts["link-label"] = texts["link-url"] = "";
+    savePrefs({ links: [...links(), { id, label: label.slice(0, 40), url }], toolbar: [...pinned(), `link:${id}`] });
+    flash(`Added ${label} to the toolbar`);
+  }
+  function removeLink(id: string) {
+    savePrefs({ links: links().filter((l) => `link:${l.id}` !== id), toolbar: pinned().filter((x) => x !== id) });
+  }
 
   const hideItem = (): MenuItem => ({ id: "hide", label: "Hide toolbar", icon: "eyeOff", kbd: "Ctrl .", run: () => setHidden(true) });
 
@@ -2166,6 +2469,103 @@ const THREAD_PARAM = "fixes_thread";
     inbox = inspecting = false;
     inspected = null;
     render();
+  }
+
+  /** Settings → Toolbar items: what's always on the pill, in what order, plus custom links. */
+  let dragTool: string | null = null;
+  function toolbarItemsSettings(): Child[] {
+    const list = pinned();
+    const others = [...TOOL_CATALOG.map(([id]) => id), ...links().map((l) => `link:${l.id}`)].filter((id) => !list.includes(id));
+    const removeBtn = (id: string) => id.startsWith("link:") && iconBtn("trash", `Delete the ${toolInfo(id)?.label} link`, () => removeLink(id), "danger");
+    const pinnedRow = (id: string, i: number) => {
+      const t = toolInfo(id)!;
+      const row = h(
+        "div",
+        { className: "tl-row", draggable: "true", "data-tool": id },
+        h("span", { className: "tl-grip", title: "Drag to reorder" }, icon("grip")),
+        h("span", { className: "tl-ic" }, icon(t.icon)),
+        h("span", { className: "tl-name" }, t.label),
+        iconBtn("arrowUp", "Move up", () => movePinned(id, i - 1), i === 0 ? "dim" : ""),
+        iconBtn("arrowDown", "Move down", () => movePinned(id, i + 1), i === list.length - 1 ? "dim" : ""),
+        removeBtn(id),
+        iconBtn("x", `Unpin ${t.label}`, () => togglePinned(id)),
+      );
+      row.addEventListener("dragstart", (e) => {
+        dragTool = id;
+        e.dataTransfer?.setData("text/plain", id);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        row.classList.add("dragging");
+      });
+      row.addEventListener("dragend", () => {
+        dragTool = null;
+        row.classList.remove("dragging");
+      });
+      row.addEventListener("dragover", (e) => {
+        if (!dragTool || dragTool === id) return;
+        e.preventDefault();
+        const r = row.getBoundingClientRect();
+        row.classList.toggle("drop-before", e.clientY < r.top + r.height / 2);
+        row.classList.toggle("drop-after", e.clientY >= r.top + r.height / 2);
+      });
+      row.addEventListener("dragleave", () => row.classList.remove("drop-before", "drop-after"));
+      row.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const from = dragTool;
+        if (!from || from === id) return;
+        const after = row.classList.contains("drop-after");
+        const rest = list.filter((x) => x !== from);
+        movePinned(from, rest.indexOf(id) + (after ? 1 : 0));
+      });
+      return row;
+    };
+    const otherRow = (id: string) => {
+      const t = toolInfo(id)!;
+      return h(
+        "div",
+        { className: "tl-row" },
+        h("span", { className: "tl-ic" }, icon(t.icon)),
+        h("span", { className: "tl-name" }, t.label),
+        removeBtn(id),
+        h("button", { className: "set-btn", onclick: () => togglePinned(id) }, icon("plus"), "Add"),
+      );
+    };
+    const input = (key: string, placeholder: string, label: string) => {
+      const el = h("input", { className: "size-input", placeholder, "aria-label": label, "data-key": key }) as HTMLInputElement;
+      el.value = texts[key] ?? "";
+      el.addEventListener("input", () => (texts[key] = el.value));
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addLink();
+        }
+      });
+      return el;
+    };
+    return [
+      h("div", { className: "share-sec" }, h("span", {}, "Toolbar items")),
+      h(
+        "div",
+        { className: "set-card tl-list" },
+        ...(list.length ? list.map(pinnedRow) : [h("div", { className: "tl-empty" }, "Nothing pinned: only the menu button shows.")]),
+      ),
+      others.length > 0 && h("div", { className: "share-sec" }, h("span", {}, "More items")),
+      others.length > 0 && h("div", { className: "set-card tl-list" }, ...others.map(otherRow)),
+      h("div", { className: "share-sec" }, h("span", {}, "Add a link")),
+      h(
+        "div",
+        { className: "set-card size-custom tl-add" },
+        input("link-label", "Name, e.g. Staging", "Link name"),
+        input("link-url", "https://…", "Link URL"),
+        h("button", { className: "ag-btn primary", onclick: addLink }, "Add"),
+      ),
+      errors.links && h("div", { className: "share-msg bad" }, errors.links),
+      h(
+        "div",
+        { className: "tl-foot" },
+        h("span", {}, "Tip: hover any menu item and click its pin to add or remove it."),
+        prefs.toolbar && h("button", { className: "set-btn", onclick: () => savePrefs({ toolbar: [...DEFAULT_TOOLBAR] }) }, "Reset"),
+      ),
+    ];
   }
 
   function settingsView(): Child[] {
@@ -2248,7 +2648,7 @@ const THREAD_PARAM = "fixes_thread";
         h(
           "div",
           { className: "set-card" },
-          row("Keyboard shortcuts", "C, I, X and H. Esc and Ctrl + . always work", sw(prefs.shortcuts, "Keyboard shortcuts", (v) => savePrefs({ shortcuts: v }))),
+          row("Keyboard shortcuts", "C, E, I, W, X and H. Esc and Ctrl + . always work", sw(prefs.shortcuts, "Keyboard shortcuts", (v) => savePrefs({ shortcuts: v }))),
         ),
         h("div", { className: "share-sec" }, h("span", {}, "Toolbar")),
         h(
@@ -2261,6 +2661,7 @@ const THREAD_PARAM = "fixes_thread";
           ),
           row("Hide toolbar", "Bring it back with Ctrl + .", h("button", { className: "set-btn", onclick: () => setHidden(true) }, "Hide")),
         ),
+        ...toolbarItemsSettings(),
         errors.prefs && h("div", { className: "share-msg bad" }, errors.prefs),
       ),
       h(
@@ -2285,7 +2686,10 @@ const THREAD_PARAM = "fixes_thread";
     const unread = all.filter(isUnread).length;
     const tools: MenuItem[] = [
       { id: "inspect", label: inspecting ? "Stop inspecting" : "Inspect CSS", icon: "inspect", kbd: "X", run: () => (close(), toggleInspect()) },
+      { id: "edit", label: quickEdit ? "Stop quick edit" : "Quick edit text", icon: "pencil", kbd: "E", run: () => (close(), toggleQuickEdit()) },
+      { id: "commit", label: "Commit & push", icon: "gitCommit", run: () => (close(), toggleAgent()) },
     ];
+    const linkItems: MenuItem[] = links().map((l) => ({ id: `link:${l.id}`, label: l.label, icon: "link", ext: true, run: () => (close(), openTab(l.url)) }));
     return [
       {
         title: "Comments",
@@ -2313,12 +2717,13 @@ const THREAD_PARAM = "fixes_thread";
         title: "Tools",
         items: [
           ...tools,
-          { id: "size", label: "Window size", icon: "resize", isNew: !store.get(SIZE_SEEN_KEY), run: openSize },
+          { id: "size", label: "Window size", icon: "resize", kbd: "W", isNew: !store.get(SIZE_SEEN_KEY), run: openSize },
           themeItem(),
           hideItem(),
           { id: "settings", label: "Settings", icon: "settings", run: openSettings },
         ],
       },
+      ...(linkItems.length ? [{ title: "Links", items: linkItems }] : []),
       { title: "Account", items: [{ id: "signout", label: "Sign out", icon: "logout", danger: true, run: () => (close(), signOut()) }] },
     ];
   }
@@ -2335,6 +2740,16 @@ const THREAD_PARAM = "fixes_thread";
   ];
   const inSizeWindow = () => window.name === SIZE_WINDOW && !!window.opener;
   let sizeTarget: { w: number; h: number } | null = null; // last size picked, for the "current" mark
+
+  /** W: open the Window size panel, or close it when it's already open. */
+  function toggleSize() {
+    if (accountMenu && menuView === "size") {
+      accountMenu = false;
+      menuView = "actions";
+      return render();
+    }
+    openSize();
+  }
 
   function openSize() {
     store.set(SIZE_SEEN_KEY, "1");
@@ -2871,6 +3286,22 @@ const THREAD_PARAM = "fixes_thread";
                 themeValue(i),
                 kbdCaps(i.kbd),
                 i.ext && h("span", { className: "ext" }, icon("external")),
+                pinnable(i.id) &&
+                  h(
+                    "span",
+                    {
+                      className: `pin-tg ${pinned().includes(i.id) ? "on" : ""}`,
+                      role: "button",
+                      tabindex: "-1",
+                      title: pinned().includes(i.id) ? "Unpin from toolbar" : "Pin to toolbar",
+                      "aria-label": pinned().includes(i.id) ? `Unpin ${i.label} from toolbar` : `Pin ${i.label} to toolbar`,
+                      onclick: (e: Event) => {
+                        e.stopPropagation();
+                        togglePinned(i.id);
+                      },
+                    },
+                    icon("pin"),
+                  ),
               );
               return btn;
             }),
@@ -2982,27 +3413,69 @@ const THREAD_PARAM = "fixes_thread";
     });
     // Signed out: just the one Toolbar button; it opens the sign-in panel.
     if (!me) tb.append(toolbarBtn);
-    else tb.append(
-      btn("comment", commenting ? "Stop commenting (C)" : "Comment (C)", commenting, toggleCommenting),
-      me ? panelBtn(
-          "inbox",
-          unread ? `Comments: ${unread} unread (I)` : "Comments (I)",
-          "Comments",
-          inbox,
-          () => ((inbox = !inbox), (inboxSearch = null), (inboxMenu = false), (accountMenu = false), (agentOpen = false), (inspecting = false), (inspected = null), render()),
-          unread > 0 && h("span", { className: "ucount" }, unread > 99 ? "99+" : String(unread)),
-        ) : "",
-      panelBtn("inspect", "Inspect CSS (X)", "inspector", inspecting, toggleInspect),
-      panelBtn(
-        "gitCommit",
-        "Commit & push with your AI assistant",
-        "Commit",
-        agentOpen,
-        toggleAgent,
-        agentRequests?.some((r) => r.status === "pending" || r.status === "in_progress") && h("span", { className: "bdot" }),
-      ),
-      toolbarBtn,
-    );
+    else {
+      // The items people pinned, in their order (Settings → Toolbar items, or the pin on any menu row).
+      const item = (id: string): Child => {
+        const inMenu = (view: typeof menuView) => accountMenu && menuView === view;
+        switch (id) {
+          case "comment":
+            return btn("comment", commenting ? "Stop commenting (C)" : "Comment (C)", commenting, toggleCommenting);
+          case "edit":
+            return btn("pencil", quickEdit ? "Stop quick edit (E)" : "Quick edit: change text or remove an element (E)", quickEdit, toggleQuickEdit);
+          case "inbox":
+            return panelBtn(
+              "inbox",
+              unread ? `Comments: ${unread} unread (I)` : "Comments (I)",
+              "Comments",
+              inbox,
+              () => ((inbox = !inbox), (inboxSearch = null), (inboxMenu = false), (accountMenu = false), (agentOpen = false), (inspecting = false), (inspected = null), render()),
+              unread > 0 && h("span", { className: "ucount" }, unread > 99 ? "99+" : String(unread)),
+            );
+          case "inspect":
+            return panelBtn("inspect", "Inspect CSS (X)", "inspector", inspecting, toggleInspect);
+          case "commit":
+            return panelBtn(
+              "gitCommit",
+              "Commit & push with your AI assistant",
+              "Commit",
+              agentOpen,
+              toggleAgent,
+              agentRequests?.some((r) => r.status === "pending" || r.status === "in_progress") && h("span", { className: "bdot" }),
+            );
+          case "size":
+            return btn("resize", "Window size (W)", inMenu("size"), toggleSize);
+          case "share":
+            return btn("userPlus", "Share access", inMenu("share"), () => (inMenu("share") ? ((accountMenu = false), render()) : openShare()));
+          case "settings":
+            return btn("settings", "Settings", inMenu("settings"), () => (inMenu("settings") ? ((accountMenu = false), render()) : openSettings()));
+          case "pins":
+            return btn(showPins ? "eyeOff" : "eye", showPins ? "Hide comments on page (H)" : "Show comments on page (H)", false, togglePins);
+          case "resolved":
+            return btn("checkCircle", showResolvedPins ? "Hide resolved comments" : "Show resolved comments", showResolvedPins, () => ((showResolvedPins = !showResolvedPins), render()));
+          case "theme": {
+            const i = THEMES.findIndex(([t]) => t === theme);
+            return btn(THEMES[i][2], `Theme: ${THEMES[i][1]} (click to switch)`, false, () => setTheme(THEMES[(i + 1) % THEMES.length][0]));
+          }
+          case "hide":
+            return btn("eyeOff", "Hide toolbar (Ctrl .)", false, () => setHidden(true));
+          default: {
+            const l = linkFor(id);
+            return l ? h("button", { className: "tb", title: `${l.label} (opens in a new tab)`, "aria-label": l.label, onclick: () => openTab(l.url) }, icon("link")) : "";
+          }
+        }
+      };
+      tb.append(...pinned().map(item).filter((x): x is Node | string => !!x), toolbarBtn);
+    }
+    // An AI assistant is watching comments live (watch_feedback over MCP).
+    if (me && agentLive())
+      tb.append(
+        h(
+          "div",
+          { className: "live-ai", title: agentWorking() ? `${agent!.name} is working on comments` : `${agent!.name} is watching comments live`, role: "status" },
+          icon("sparkle"),
+          h("span", { className: "live-dot" }),
+        ),
+      );
     // The open panel (menu, inbox or inspector) grows out of the pill itself: same surface, the pill's
     // buttons stay where they are on its edge. Dragging its header moves the pill and panel together.
     const panelKey = accountMenu ? "menu" : me && inbox ? "inbox" : inspecting ? "inspector" : me && agentOpen ? "agent" : null;
@@ -3471,7 +3944,11 @@ const THREAD_PARAM = "fixes_thread";
     const stillLeaving = Array.from(root.querySelectorAll<HTMLElement>(".leave"));
     hideTip();
     // First, so pins, cards and the toolbar sit above the click-catching layer and the outlined area.
-    root.replaceChildren(...(commenting || inspecting ? [catcher, areaBox] : [areaBox]));
+    if (qeRestore && draft !== qeRestore.d) {
+      qeRestore.undo(); // its comment was sent or dropped: the page goes back to how it was
+      qeRestore = null;
+    }
+    root.replaceChildren(...(commenting || inspecting || (quickEdit && qe?.phase !== "text") ? [catcher, areaBox] : [areaBox]));
     nowOpen = new Set();
     pinEls = [];
     cardEl = null;
@@ -3489,7 +3966,7 @@ const THREAD_PARAM = "fixes_thread";
         const el = h(
           "button",
           {
-            className: `pin ${t.status === "resolved" ? "resolved" : ""} ${activeId === t.id ? "active" : ""} ${canMove(t) ? "movable" : ""}`,
+            className: `pin ${t.status === "resolved" ? "resolved" : ""} ${activeId === t.id ? "active" : ""} ${canMove(t) ? "movable" : ""} ${t.agentStatus === "working" && t.status === "open" ? "ai" : ""}`,
             title: `${label(t)} · ${t.authorName}: ${summary(t).slice(0, 80)}${canMove(t) ? "\nDrag to move it to another element" : ""}`,
             onpointerdown: (e: PointerEvent) => onPinDown(e, t, el),
             onclick: (e: Event) => {
@@ -3539,6 +4016,15 @@ const THREAD_PARAM = "fixes_thread";
     if (inspecting) {
       root.append(highlight, hlLabel, inspectHL);
       if (!inspected) root.append(h("div", { className: "hint" }, "Click an element to inspect it", h("span", { className: "kbd" }, "Esc"), "to stop"));
+    }
+    qeBarEl = null;
+    if (quickEdit && !qe) {
+      root.append(highlight, hlLabel);
+      root.append(h("div", { className: "hint" }, "Click an element to change its text or remove it", h("span", { className: "kbd" }, "Esc"), "to stop"));
+    }
+    if (qe) {
+      qeBarEl = quickEditBar();
+      root.append(highlight, qeBarEl);
     }
     if (commenting && !draft) {
       root.append(highlight, hlLabel);
@@ -3595,6 +4081,7 @@ const THREAD_PARAM = "fixes_thread";
   function reposition() {
     placeToolbar();
     placePanels();
+    placeQuickEdit();
     if (inspecting && inspected?.isConnected) {
       const r = inspected.getBoundingClientRect();
       const from = hlFor && hlFor !== inspected && inspectHL.style.display !== "none" ? inspectHL.getBoundingClientRect() : null;
@@ -3699,7 +4186,12 @@ const THREAD_PARAM = "fixes_thread";
     const a = shadow.activeElement as HTMLTextAreaElement | HTMLInputElement | null;
     return !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !!a.value;
   };
-  setInterval(() => me && !document.hidden && !busy.new && !typing() && load(), 20000);
+  // Every 20s normally; every 4s while an AI assistant is watching or working, so its replies,
+  // progress notes and resolves show up live.
+  setInterval(() => {
+    if (!me || document.hidden || busy.new || typing()) return;
+    if (Date.now() - lastLoad >= (agentLive() || agentWorking() ? 4000 : 20000)) load();
+  }, 2000);
 
   load();
 })();

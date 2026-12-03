@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { getDb, schema } from "@/db";
-import type { CommentMeta } from "@/db/schema";
+import type { CommentMeta, QuickChange } from "@/db/schema";
 import { widgetThreads } from "@/lib/widget-data";
 import { linkAttachments } from "@/lib/attachments";
 import { requireWidgetUser, widgetUser } from "@/lib/widget-auth";
@@ -28,6 +28,8 @@ export function GET(req: Request) {
       comments: await widgetThreads(project.id, user.id, all ? undefined : pageUrl),
       user: { ...user, prefs: normalizePrefs(user.prefs) },
       project: { id: project.id, name: project.name, prefix: project.prefix },
+      // An AI assistant watching this project's feedback over MCP (the widget shows it as live).
+      agent: project.agentSeenAt ? { name: project.agentName ?? "AI assistant", seenAt: project.agentSeenAt } : null,
     });
   });
 }
@@ -56,7 +58,17 @@ export function POST(req: Request) {
       if (typeof w !== "number" || typeof h !== "number" || !Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return undefined;
       return { w: Math.min(w, 20000), h: Math.min(h, 20000) };
     };
-    const hasFiles = Array.isArray(b.attachments) && b.attachments.length > 0;
+    const validChange = (c: unknown): QuickChange | undefined => {
+      const x = (c ?? {}) as { kind?: unknown; before?: unknown; after?: unknown; text?: unknown };
+      const s = (v: unknown) => (typeof v === "string" ? v.slice(0, 5000) : "");
+      if (x.kind === "text" && typeof x.before === "string" && typeof x.after === "string" && x.before !== x.after)
+        return { kind: "text", before: s(x.before), after: s(x.after) };
+      if (x.kind === "delete") return { kind: "delete", text: s(x.text).slice(0, 500) || undefined };
+      return undefined;
+    };
+    const change = validChange((b.meta as CommentMeta | undefined)?.change);
+    // Text is optional when files are attached or the comment is a quick edit.
+    const hasFiles = (Array.isArray(b.attachments) && b.attachments.length > 0) || !!change;
     const meta: CommentMeta = typeof b.meta === "object" && b.meta ? b.meta : {};
     const row = {
       id: nanoid(12),
@@ -84,6 +96,7 @@ export function POST(req: Request) {
         element: typeof meta.element === "string" ? meta.element.slice(0, 200) : undefined,
         quote: typeof meta.quote === "string" && meta.quote.trim() ? meta.quote.trim().slice(0, 500) : undefined,
         area: validArea(meta.area),
+        change,
       },
     };
 

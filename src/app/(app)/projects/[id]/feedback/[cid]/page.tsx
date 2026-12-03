@@ -8,7 +8,7 @@ import { getAccess } from "@/lib/auth";
 import { getAppUrl } from "@/lib/app-url";
 import { markCommentSeen } from "@/lib/queries";
 import { attachmentsFor } from "@/lib/attachments";
-import type { AttachmentInfo } from "@/db/schema";
+import type { AttachmentInfo, QuickChange } from "@/db/schema";
 import { FeedbackLinks } from "@/components/feedback-links";
 import { Swatch } from "@/components/sidebar-nav";
 import { CheckIcon, ChevronRightIcon, ExternalLinkIcon, OpenStatusIcon, ResolvedStatusIcon, TrashIcon } from "@/components/icons";
@@ -38,6 +38,23 @@ function Attachments({ files }: { files: AttachmentInfo[] }) {
             <span className="shrink-0 text-muted-foreground">{fileSize(f.size)}</span>
           </a>
         ),
+      )}
+    </div>
+  );
+}
+
+/** A quick edit made on the page in the widget: before → after, or "remove this element". */
+function QuickChangeView({ change }: { change: QuickChange }) {
+  return (
+    <div className="mt-3 overflow-hidden rounded-md border border-border text-sm">
+      <div className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{change.kind === "text" ? "Text change" : "Remove this element"}</div>
+      {change.kind === "text" ? (
+        <>
+          <div className="bg-red-500/10 px-3 py-1.5 break-words whitespace-pre-wrap line-through decoration-red-500/60">{change.before || "(empty)"}</div>
+          <div className="bg-emerald-500/10 px-3 py-1.5 break-words whitespace-pre-wrap">{change.after || "(empty)"}</div>
+        </>
+      ) : (
+        change.text && <div className="px-3 py-1.5 break-words whitespace-pre-wrap text-muted-foreground">{change.text}</div>
       )}
     </div>
   );
@@ -162,6 +179,7 @@ export default async function FeedbackDetail({ params }: { params: Promise<{ id:
                   <span className="ml-2 text-muted-foreground">{ago(c.createdAt)}</span>
                 </div>
                 {c.body && <p className="mt-1 text-lg leading-snug font-medium break-words whitespace-pre-wrap">{c.body}</p>}
+                {c.meta?.change && <QuickChangeView change={c.meta.change} />}
                 <Attachments files={files.byComment.get(cid) ?? []} />
               </div>
             </div>
@@ -226,6 +244,14 @@ export default async function FeedbackDetail({ params }: { params: Promise<{ id:
         <aside className="shrink-0 border-t border-border px-5 py-5 lg:w-80 lg:overflow-y-auto lg:border-t-0 lg:border-l">
           <div className="mb-4">{statusForm}</div>
           <dl>
+            {c.agentStatus === "working" && c.status === "open" && (
+              <Prop label="AI">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-500" />
+                  {project.agentName ?? "AI assistant"} is working on this{c.agentNote ? `: ${c.agentNote}` : ""}
+                </span>
+              </Prop>
+            )}
             <Prop label="Status">
               <span className="inline-flex items-center gap-1.5">
                 {resolved ? <ResolvedStatusIcon className="text-emerald-500" /> : <OpenStatusIcon className="text-muted-foreground" />}

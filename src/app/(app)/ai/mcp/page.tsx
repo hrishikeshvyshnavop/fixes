@@ -16,6 +16,10 @@ const TOOLS: [string, string][] = [
   ["reply_to_feedback", "Post a reply to the reviewer"],
   ["resolve_feedback", "Mark fixed, with a note of what changed"],
   ["reopen_feedback", "Reopen an item"],
+  ["watch_feedback", "Wait for new feedback and replies live; the widget shows the assistant as watching"],
+  ["set_feedback_progress", "Show a live “working on it” note on an item's pin in the widget"],
+  ["list_agent_requests", "Commit / push requests sent from the widget toolbar"],
+  ["complete_agent_request", "Report a commit / push request as done or failed"],
 ];
 
 function Card({ title, description, children }: { title: string; description?: React.ReactNode; children: React.ReactNode }) {

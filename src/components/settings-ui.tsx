@@ -237,7 +237,9 @@ export function PreferencesForm({ initial }: { initial: Prefs }) {
         <ul className={`grid grid-cols-1 gap-x-8 gap-y-2 px-5 py-4 text-[13px] sm:grid-cols-2 ${prefs.shortcuts ? "" : "opacity-50"}`}>
           {[
             ["C", "Leave a comment"],
+            ["E", "Quick edit text"],
             ["I", "Open comments"],
+            ["W", "Window size"],
             ["X", "Inspect CSS"],
             ["H", "Show or hide pins"],
             ["Esc", "Close or go back"],

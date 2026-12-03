@@ -2,6 +2,18 @@ import { handleRpc, rpcError, userForToken, type JsonRpcRequest, type JsonRpcRes
 
 // MCP server over Streamable HTTP (stateless, JSON responses). Auth: `Authorization: Bearer fx_…`.
 export const dynamic = "force-dynamic";
+// watch_feedback long-polls for up to ~50s.
+export const maxDuration = 60;
+
+/** Which assistant is calling, from its User-Agent (shown in the widget as "Claude is watching"). */
+function agentName(ua: string | null) {
+  if (!ua) return "AI assistant";
+  if (/claude/i.test(ua)) return "Claude";
+  if (/cursor/i.test(ua)) return "Cursor";
+  if (/vscode|copilot/i.test(ua)) return "Copilot";
+  if (/windsurf|codeium/i.test(ua)) return "Windsurf";
+  return "AI assistant";
+}
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -44,7 +56,7 @@ export async function POST(req: Request) {
 
   const results: JsonRpcResponse[] = [];
   for (const m of messages) {
-    const r = await handleRpc(m, user);
+    const r = await handleRpc(m, user, { agent: agentName(req.headers.get("user-agent")) });
     if (r) results.push(r);
   }
   // Only notifications/responses were sent → 202 with no body.

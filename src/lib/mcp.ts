@@ -18,7 +18,9 @@ const SERVER_INFO = { name: "fixes", title: "Fixes", version: "0.1.0" };
 const INSTRUCTIONS =
   "Fixes collects visual website feedback. Each item (id like DEM-12) is pinned to an element on a page and has the page URL, " +
   "a CSS selector, the reviewer's comment, browser details and usually a screenshot. Typical flow: list_feedback → get_feedback → " +
-  "fix the code → resolve_feedback with a short note of what changed.";
+  "fix the code → resolve_feedback with a short note of what changed. Some items are quick edits made on the page " +
+  "(change.kind 'text' with before/after, or 'delete'): apply exactly that change. To watch for new feedback live, call " +
+  "watch_feedback in a loop; while working on an item call set_feedback_progress so the team sees it in the widget.";
 
 const { projects, comments, replies, projectMembers, apiTokens, users } = schema;
 
@@ -61,7 +63,10 @@ export const rpcError = (id: JsonRpcId, code: number, message: string): JsonRpcR
 });
 
 /** Handles one JSON-RPC message. Returns null for notifications (no id). */
-export async function handleRpc(msg: JsonRpcRequest, user: User): Promise<JsonRpcResponse | null> {
+/** Per-request context: which assistant is calling (from its User-Agent). */
+export type Ctx = { agent: string };
+
+export async function handleRpc(msg: JsonRpcRequest, user: User, ctx: Ctx = { agent: "AI assistant" }): Promise<JsonRpcResponse | null> {
   if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
     return rpcError(msg?.id ?? null, -32600, "Invalid request");
   }
@@ -90,7 +95,7 @@ export async function handleRpc(msg: JsonRpcRequest, user: User): Promise<JsonRp
         if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
         const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
         try {
-          return ok(id, await tool.run(args, user));
+          return ok(id, await tool.run(args, user, ctx));
         } catch (e) {
           if (e instanceof ToolError) return ok(id, { content: [{ type: "text", text: e.message }], isError: true });
           throw e;
@@ -116,7 +121,7 @@ type Tool = {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: Record<string, boolean>;
-  run: (args: Record<string, unknown>, user: User) => Promise<ToolResult>;
+  run: (args: Record<string, unknown>, user: User, ctx: Ctx) => Promise<ToolResult>;
 };
 
 const text = (value: unknown): ToolResult => ({
@@ -230,6 +235,8 @@ const TOOLS: Tool[] = [
           author: comments.authorName,
           pageUrl: comments.fullUrl,
           selector: comments.selector,
+          change: sql<string | null>`${comments.meta}->'change'->>'kind'`,
+          agentStatus: comments.agentStatus,
           hasScreenshot: sql<boolean>`${comments.screenshot} is not null`,
           createdAt: comments.createdAt,
           replies: sql<number>`(select count(*)::int from replies r where r.comment_id = ${comments.id})`,
@@ -287,6 +294,10 @@ const TOOLS: Tool[] = [
         pageUrl: c.fullUrl,
         selector: c.selector,
         elementText: c.meta?.elementText,
+        change: c.meta?.change,
+        area: c.meta?.area,
+        agentStatus: c.agentStatus ?? undefined,
+        agentNote: c.agentNote ?? undefined,
         pinOffset: { x: c.offsetX, y: c.offsetY },
         viewport: c.meta?.viewport,
         devicePixelRatio: c.meta?.devicePixelRatio,
@@ -372,6 +383,127 @@ const TOOLS: Tool[] = [
   },
 ];
 
+// ---------- live: watch for new feedback, show what the assistant is working on ----------
+
+/** Mark these projects as watched by an assistant right now (throttled), for the widget's "live" badge. */
+async function touchAgent(projectIds: string[], name: string) {
+  if (!projectIds.length) return;
+  const db = await getDb();
+  await db
+    .update(projects)
+    .set({ agentSeenAt: new Date(), agentName: name })
+    .where(
+      and(
+        inArray(projects.id, projectIds),
+        sql`(${projects.agentSeenAt} IS NULL OR ${projects.agentSeenAt} < now() - interval '10 seconds' OR ${projects.agentName} IS DISTINCT FROM ${name})`,
+      ),
+    );
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+TOOLS.push(
+  {
+    name: "watch_feedback",
+    title: "Watch for new feedback",
+    description:
+      "Wait for new feedback and replies, live. Returns as soon as something new arrives (or after timeout_seconds with " +
+      "nothing), plus a cursor: pass it back as `since` on the next call to keep watching without missing anything. " +
+      "While you're watching, the team sees '<assistant> is watching' in the widget. Call it in a loop to monitor; for each " +
+      "new item, get_feedback, fix it, then resolve_feedback.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Project id, name or prefix. Omit for all your projects." },
+        since: { type: "string", description: "Cursor from the previous call (ISO time). Omit to start from now." },
+        timeout_seconds: { type: "number", default: 25, minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    async run(args, user, ctx) {
+      const mine = args.project ? [await findProject(user, str(args.project, 200))] : await memberProjects(user.id);
+      if (!mine.length) return text({ cursor: new Date().toISOString(), events: [] });
+      const ids = mine.map((p) => p.id);
+      const parsed = args.since ? new Date(str(args.since, 40)) : null;
+      let since = parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date();
+      const timeout = Math.min(50, Math.max(1, Number(args.timeout_seconds) || 25)) * 1000;
+      const until = Date.now() + timeout;
+      const db = await getDb();
+      for (;;) {
+        await touchAgent(ids, ctx.agent);
+        const checkedAt = new Date();
+        const newComments = await db
+          .select({ id: comments.id, projectId: comments.projectId, number: comments.number, body: comments.body, author: comments.authorName, authorId: comments.authorId, pageUrl: comments.fullUrl, meta: comments.meta, createdAt: comments.createdAt })
+          .from(comments)
+          .where(and(inArray(comments.projectId, ids), sql`${comments.createdAt} > ${since}`, sql`${comments.createdAt} <= ${checkedAt}`))
+          .orderBy(asc(comments.createdAt))
+          .limit(50);
+        const newReplies = await db
+          .select({ id: replies.id, body: replies.body, author: replies.authorName, authorId: replies.authorId, createdAt: replies.createdAt, projectId: comments.projectId, number: comments.number })
+          .from(replies)
+          .innerJoin(comments, eq(comments.id, replies.commentId))
+          .where(and(inArray(comments.projectId, ids), sql`${replies.createdAt} > ${since}`, sql`${replies.createdAt} <= ${checkedAt}`))
+          .orderBy(asc(replies.createdAt))
+          .limit(50);
+        const prefix = (projectId: string) => mine.find((p) => p.id === projectId)!.prefix;
+        const events = [
+          ...newComments.map((c) => ({
+            type: "feedback" as const,
+            key: label(prefix(c.projectId), c.number),
+            author: c.author,
+            byYou: c.authorId === user.id,
+            body: c.body,
+            change: c.meta?.change,
+            pageUrl: c.pageUrl,
+            createdAt: c.createdAt,
+          })),
+          ...newReplies.map((r) => ({
+            type: "reply" as const,
+            key: label(prefix(r.projectId), r.number),
+            author: r.author,
+            byYou: r.authorId === user.id,
+            body: r.body,
+            createdAt: r.createdAt,
+          })),
+        ].sort((a, b) => +a.createdAt - +b.createdAt);
+        since = checkedAt;
+        if (events.length || Date.now() >= until) return text({ cursor: checkedAt.toISOString(), events });
+        await sleep(Math.min(2000, Math.max(0, until - Date.now())));
+      }
+    },
+  },
+  {
+    name: "set_feedback_progress",
+    title: "Show progress on feedback",
+    description:
+      "Tell the team you're working on a feedback item: the widget shows a live 'working' badge on its pin with your note " +
+      "(e.g. 'Updating the hero copy in Hero.tsx'). Call again to update the note; status 'idle' clears it. Resolving clears it too.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Feedback id like DEM-12." },
+        status: { type: "string", enum: ["working", "idle"], default: "working" },
+        note: { type: "string", description: "What you're doing right now (short)." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    annotations: { idempotentHint: true },
+    async run(args, user, ctx) {
+      const { comment: c, project } = await findComment(user, args.id);
+      const working = str(args.status, 20) !== "idle";
+      const db = await getDb();
+      await db
+        .update(comments)
+        .set({ agentStatus: working ? "working" : null, agentNote: working ? str(args.note, 300) || null : null, agentAt: new Date() })
+        .where(eq(comments.id, c.id));
+      await touchAgent([c.projectId], ctx.agent);
+      return text({ ok: true, key: label(project.prefix, c.number), status: working ? "working" : "idle" });
+    },
+  },
+);
+
 // ---------- commit / push requests from the widget toolbar ----------
 
 const ACTION_TEXT = { commit: "Commit the current changes", push: "Push the committed changes", commit_push: "Commit the current changes, then push" };
@@ -455,7 +587,7 @@ TOOLS.push(
 async function setStatus(args: Record<string, unknown>, user: User, status: "open" | "resolved"): Promise<ToolResult> {
   const { comment: c, project } = await findComment(user, args.id);
   const db = await getDb();
-  await db.update(comments).set({ status }).where(eq(comments.id, c.id));
+  await db.update(comments).set({ status, agentStatus: null, agentNote: null, agentAt: new Date() }).where(eq(comments.id, c.id));
   const note = str(args.note);
   if (note) await db.insert(replies).values({ id: nanoid(12), commentId: c.id, body: note, authorName: user.name, authorId: user.id });
   revalidatePath("/", "layout");

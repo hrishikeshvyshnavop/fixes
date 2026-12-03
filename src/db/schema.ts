@@ -32,6 +32,9 @@ export const projects = pgTable("projects", {
   type: text("type").notNull().default("website"),
   // Install health (written by the public widget API).
   widgetSeenAt: timestamp("widget_seen_at", { withTimezone: true }),
+  // Last time an AI assistant watched or worked on this project's feedback over MCP, and which one.
+  agentSeenAt: timestamp("agent_seen_at", { withTimezone: true }),
+  agentName: text("agent_name"),
   widgetSeenUrl: text("widget_seen_url"),
   widgetBlockedAt: timestamp("widget_blocked_at", { withTimezone: true }),
   widgetBlockedOrigin: text("widget_blocked_origin"),
@@ -54,7 +57,11 @@ export type CommentMeta = {
   quote?: string;
   /** Size (px) of the dragged-out area the comment is on; its top-left is the pin's anchor point. */
   area?: { w: number; h: number };
+  /** A quick edit made on the page: new text for an element, or a request to remove it. */
+  change?: QuickChange;
 };
+
+export type QuickChange = { kind: "text"; before: string; after: string } | { kind: "delete"; text?: string };
 
 export const comments = pgTable(
   "comments",
@@ -84,6 +91,10 @@ export const comments = pgTable(
     // 0 = P0 (urgent) … 3 = P3 (low). Shown on the widget's pins.
     priority: integer("priority").notNull().default(2),
     screenshot: text("screenshot"), // JPEG data URL (MVP: stored inline)
+    // Set by an AI assistant over MCP while it works on this item ("working"), with a short note.
+    agentStatus: text("agent_status", { enum: ["working"] }),
+    agentNote: text("agent_note"),
+    agentAt: timestamp("agent_at", { withTimezone: true }),
     meta: jsonb("meta").$type<CommentMeta>().notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

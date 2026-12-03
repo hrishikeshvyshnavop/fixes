@@ -54,6 +54,9 @@ export async function listComments(opts: {
       meta: comments.meta,
       createdAt: comments.createdAt,
       screenshot: comments.screenshot,
+      agentStatus: comments.agentStatus,
+      agentNote: comments.agentNote,
+      agentAt: comments.agentAt,
     })
     .from(comments)
     .leftJoin(schema.users, eq(schema.users.id, comments.authorId))

@@ -195,6 +195,12 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS email_changelog boolean NOT NULL DEFA
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_tips boolean NOT NULL DEFAULT false;
 -- Settings shared by the dashboard and the widget (theme, shortcuts, …).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
+-- AI assistants working on feedback live over MCP.
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS agent_status text;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS agent_note text;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS agent_at timestamptz;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS agent_seen_at timestamptz;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS agent_name text;
 -- Files attached to comments and replies.
 CREATE TABLE IF NOT EXISTS attachments (
   id text PRIMARY KEY,
