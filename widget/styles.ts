@@ -309,7 +309,9 @@ textarea::placeholder { color: var(--muted-foreground); }
 .qc-k { display: flex; align-items: center; gap: 6px; padding: 5px 8px; color: var(--muted-foreground); font-size: 11.5px; border-bottom: 1px solid var(--border); }
 .qc-k svg { width: 12px; height: 12px; }
 .qc-before, .qc-after { padding: 5px 8px; white-space: pre-wrap; word-wrap: break-word; max-height: 120px; overflow: auto; }
-.qc-before { background: color-mix(in srgb, #ef4444 10%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, #ef4444 60%, transparent); }
+/* the old text: dimmed and struck through, so the new text below stands out */
+.qc-before { background: color-mix(in srgb, #ef4444 7%, transparent); color: var(--muted-foreground); text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted-foreground) 70%, transparent); }
 .qc-after { background: color-mix(in srgb, #22c55e 12%, transparent); }
 .qc.del .qc-before { text-decoration: none; color: var(--muted-foreground); }
 .c-change { padding: 10px 14px 0; }
@@ -1006,4 +1008,49 @@ button.stack.v2:hover .add { color: var(--foreground); }
     background: var(--dk-bg); -webkit-backdrop-filter: none; backdrop-filter: none;
   }
 }
+
+/* ---------- horizontal toolbar: buttons in a row, panels open above it (below when it sits near the top) ---------- */
+.toolbar.dock.hz { flex-direction: row; }
+.toolbar.dock.hz .live-ai { width: 28px; height: 36px; }
+.toolbar.dock.hz > .cmd, .toolbar.dock.hz > .peek { right: auto; top: auto; left: 0; bottom: calc(100% + 12px); }
+.toolbar.dock.hz.top > .cmd, .toolbar.dock.hz.top > .peek { bottom: auto; top: calc(100% + 12px); }
+.toolbar.dock.hz .toast { right: auto; left: 50%; transform: translateX(-50%); }
+.toolbar.dock.hz .toast { bottom: calc(100% + 10px); top: auto; }
+.toolbar.dock.hz.top .toast { bottom: auto; top: calc(100% + 10px); }
+.toolbar.dock.hz.expanded > .cmd, .toolbar.dock.hz.expanded > .inbox, .toolbar.dock.hz.expanded > .inspector {
+  right: auto; top: auto; bottom: -1px; padding-right: 0; padding-left: 0; padding-bottom: 50px; }
+.toolbar.dock.hz.expanded.top > .cmd, .toolbar.dock.hz.expanded.top > .inbox, .toolbar.dock.hz.expanded.top > .inspector {
+  bottom: auto; top: -1px; padding-bottom: 0; padding-top: 50px; }
+.toolbar.dock.hz.expanded > .cmd::after, .toolbar.dock.hz.expanded > .inbox::after, .toolbar.dock.hz.expanded > .inspector::after {
+  top: auto; bottom: 49px; left: 14px; right: 14px; width: auto; height: 1px; }
+.toolbar.dock.hz.expanded.top > .cmd::after, .toolbar.dock.hz.expanded.top > .inbox::after, .toolbar.dock.hz.expanded.top > .inspector::after {
+  bottom: auto; top: 49px; }
+/* grow: the pill stretches out sideways at its own height, then opens upwards (or downwards) */
+@keyframes fx-expand-up {
+  0% { clip-path: inset(calc(100% - 50px) var(--pr, 40%) 0 var(--pl, 40%) round 24px); animation-timing-function: cubic-bezier(.5,0,.3,1); }
+  50% { clip-path: inset(calc(100% - 50px) 0 0 0 round 24px); animation-timing-function: cubic-bezier(.4,0,.2,1); }
+  100% { clip-path: inset(0 0 0 0 round 22px); } }
+@keyframes fx-expand-down {
+  0% { clip-path: inset(0 var(--pr, 40%) calc(100% - 50px) var(--pl, 40%) round 24px); animation-timing-function: cubic-bezier(.5,0,.3,1); }
+  50% { clip-path: inset(0 0 calc(100% - 50px) 0 round 24px); animation-timing-function: cubic-bezier(.4,0,.2,1); }
+  100% { clip-path: inset(0 0 0 0 round 22px); } }
+@keyframes fx-collapse-up {
+  0% { clip-path: inset(0 0 0 0 round 22px); animation-timing-function: cubic-bezier(.6,0,.8,.4); }
+  12% { clip-path: inset(0 0 0 0 round 22px); animation-timing-function: cubic-bezier(.5,0,.3,1); }
+  55% { clip-path: inset(calc(100% - 50px) 0 0 0 round 24px); animation-timing-function: cubic-bezier(.6,0,.4,1); }
+  100% { clip-path: inset(calc(100% - 50px) var(--pr, 40%) 0 var(--pl, 40%) round 24px); } }
+@keyframes fx-collapse-down {
+  0% { clip-path: inset(0 0 0 0 round 22px); animation-timing-function: cubic-bezier(.6,0,.8,.4); }
+  12% { clip-path: inset(0 0 0 0 round 22px); animation-timing-function: cubic-bezier(.5,0,.3,1); }
+  55% { clip-path: inset(0 0 calc(100% - 50px) 0 round 24px); animation-timing-function: cubic-bezier(.6,0,.4,1); }
+  100% { clip-path: inset(0 var(--pr, 40%) calc(100% - 50px) var(--pl, 40%) round 24px); } }
+.toolbar.dock.hz.expanded > .enter { animation-name: fx-expand-up !important; }
+.toolbar.dock.hz.expanded.top > .enter { animation-name: fx-expand-down !important; }
+.toolbar.dock.hz.expanded > .leave { animation-name: fx-collapse-up !important; }
+.toolbar.dock.hz.expanded.top > .leave { animation-name: fx-collapse-down !important; }
+.toolbar.dock.hz > .peek.enter, .toolbar.dock.hz > .cmd.enter { transform-origin: center bottom; animation-name: fx-pop; }
+.toolbar.dock.hz > .peek.leave { animation: fx-pop-out .14s cubic-bezier(.4,0,1,1) both; }
+
+/* signed out: the reply box becomes a sign-in button */
+.btn.sign-reply { width: 100%; justify-content: center; gap: 8px; }
 `;

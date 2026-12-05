@@ -72,6 +72,7 @@ type Prefs = {
   inboxFilter: "open" | "resolved" | "all";
   toolbar?: string[]; // items always on the toolbar, in order; unset = DEFAULT_TOOLBAR
   links?: ToolbarLink[];
+  layout?: "vertical" | "horizontal"; // unset = vertical
 };
 type Me = { id: string; name: string; email: string; role: "owner" | "member"; avatarUrl?: string | null; prefs?: Prefs };
 type Member = { id: string; name: string; email: string; avatarUrl?: string | null };
@@ -170,7 +171,9 @@ const THREAD_PARAM = "fixes_thread";
     invites: { id: string; email: string; expiresAt: string; canRevoke: boolean }[];
     join?: { enabled: boolean; token?: string; canManage: boolean }; // anyone with the link can join
   };
-  let menuView: "actions" | "share" | "settings" | "size" = "actions";
+  type MenuView = "actions" | "share" | "settings" | "size";
+  let menuView: MenuView = "actions";
+  let scrolledMenuView: MenuView | null = null; // the menu view whose scroll position render() keeps
   let prefs: Prefs = { shortcuts: true, showPins: true, showResolved: false, inboxFilter: "open" };
   let access: Access | null = null;
   let shareResult: { ok: boolean; text: string; link?: string } | null = null;
@@ -475,7 +478,7 @@ const THREAD_PARAM = "fixes_thread";
   function openFromUrl() {
     const u = new URL(location.href);
     const id = u.searchParams.get(THREAD_PARAM);
-    if (!id || !me) return;
+    if (!id) return;
     u.searchParams.delete(THREAD_PARAM);
     history.replaceState(history.state, "", u.toString());
     lastUrl = location.href;
@@ -726,7 +729,9 @@ const THREAD_PARAM = "fixes_thread";
     inbox: { panel: ".inbox", handle: ".inbox-head" },
     inspector: { panel: ".inspector", handle: ".ins-head, .ins-el" },
   };
-  const panelKeep: Record<string, { top: number; h: number; left: boolean }> = {}; // open panel's top/size/side, so re-renders don't jump
+  // Open panel's offset along the pill (top when vertical, left when horizontal), size and side, so re-renders don't jump.
+  // flip: vertical → the panel opens to the pill's right; horizontal → it opens below the pill.
+  const panelKeep: Record<string, { top: number; h: number; flip: boolean }> = {};
 
   function onPanelDown(e: PointerEvent) {
     if (e.button !== 0) return;
@@ -762,8 +767,13 @@ const THREAD_PARAM = "fixes_thread";
     if (!el) return;
     const r = el.getBoundingClientRect();
     el.style.left = el.style.right = el.style.top = el.style.bottom = "";
-    if (!pos) {
-      // Default: docked on the right edge, vertically centred.
+    const hz = el.classList.contains("hz");
+    if (!pos && hz) {
+      // Horizontal default: centred along the bottom edge.
+      el.style.left = `${Math.round((innerWidth - r.width) / 2)}px`;
+      el.style.bottom = "16px";
+    } else if (!pos) {
+      // Vertical default: docked on the right edge, vertically centred.
       el.style.right = "16px";
       el.style.top = `${Math.round((innerHeight - r.height) / 2)}px`;
     } else {
@@ -777,13 +787,36 @@ const THREAD_PARAM = "fixes_thread";
     // While a panel stays open (switching inbox tabs, filtering the menu, dragging) it keeps its side, its
     // top edge relative to the pill, and never shrinks below the size it opened at, so nothing jumps around.
     const keep = cmd && key && !cmd.classList.contains("enter") ? panelKeep[key] : undefined;
-    el.classList.toggle("left", keep ? keep.left : b.left + b.width / 2 < innerWidth / 2);
+    if (hz) {
+      // Horizontal: panels open above the pill (below it when it sits in the top half), centred on it.
+      el.classList.remove("left");
+      el.classList.toggle("top", keep ? keep.flip : b.top + b.height / 2 < innerHeight / 2);
+      if (!cmd || !key) return;
+      const below = el.classList.contains("top");
+      const expanded = el.classList.contains("expanded");
+      cmd.style.top = "";
+      cmd.style.maxHeight = `${Math.max(160, Math.round((below ? innerHeight - b.top : b.bottom) - 12))}px`;
+      cmd.style.minWidth = expanded ? `${Math.ceil(b.width) + 2}px` : "";
+      if (keep) cmd.style.minHeight = `${Math.min(keep.h, parseFloat(cmd.style.maxHeight))}px`;
+      const pw = cmd.offsetWidth;
+      const ph = cmd.offsetHeight;
+      let left = drag?.moved && drag.po !== null ? b.left + drag.po : keep ? keep.top : b.left + b.width / 2 - pw / 2;
+      if (expanded) left = Math.min(Math.max(left, b.right + 1 - pw), b.left - 1); // the pill's row stays inside the panel
+      left = clamp(left, 12, innerWidth - pw - 12);
+      panelKeep[key] = { top: left, h: Math.max(keep?.h ?? 0, ph), flip: below };
+      cmd.style.left = `${Math.round(left - b.left)}px`;
+      cmd.style.setProperty("--pl", `${Math.round(b.left - left)}px`);
+      cmd.style.setProperty("--pr", `${Math.round(left + pw - b.right)}px`);
+      return;
+    }
+    el.classList.remove("top");
+    el.classList.toggle("left", keep ? keep.flip : b.left + b.width / 2 < innerWidth / 2);
     if (cmd && key) {
       if (keep) cmd.style.minHeight = `${keep.h}px`;
       const ph = cmd.offsetHeight;
       const want = drag?.moved && drag.po !== null ? b.top + drag.po : keep ? keep.top : b.top + b.height / 2 - ph / 2;
       const top = clamp(want, 12, innerHeight - ph - 12);
-      panelKeep[key] = { top, h: Math.max(keep?.h ?? 0, ph), left: el.classList.contains("left") };
+      panelKeep[key] = { top, h: Math.max(keep?.h ?? 0, ph), flip: el.classList.contains("left") };
       cmd.style.top = `${Math.round(top - b.top)}px`;
       cmd.style.setProperty("--pt", `${Math.round(b.top - top)}px`);
       cmd.style.setProperty("--pb", `${Math.round(top + ph - b.bottom)}px`);
@@ -816,7 +849,7 @@ const THREAD_PARAM = "fixes_thread";
       r: p ? Math.max(0, p.right - r.right) : 0,
       t: p ? Math.max(0, r.top - p.top) : 0,
       b: p ? Math.max(0, p.bottom - r.bottom) : 0,
-      po: p ? p.top - r.top : null,
+      po: p ? (toolbarEl.classList.contains("hz") ? p.left - r.left : p.top - r.top) : null,
     };
   }
   function onDragMove(e: PointerEvent) {
@@ -924,10 +957,13 @@ const THREAD_PARAM = "fixes_thread";
   }
   function scrollUnder(x: number, y: number, dx: number, dy: number) {
     const page = document.scrollingElement ?? document.documentElement;
+    // "instant": on a scroller with scroll-behavior: smooth, each wheel tick would start a smooth scroll that the
+    // next tick cancels, so the page barely moved.
+    const by: ScrollToOptions = { left: dx, top: dy, behavior: "instant" };
     for (let el = targetAt(x, y); el && el !== page; el = el.parentElement) {
-      if (canScroll(el, dx, dy)) return el.scrollBy({ left: dx, top: dy });
+      if (canScroll(el, dx, dy)) return el.scrollBy(by);
     }
-    window.scrollBy({ left: dx, top: dy });
+    window.scrollBy(by);
   }
   catcher.addEventListener(
     "wheel",
@@ -1241,7 +1277,7 @@ const THREAD_PARAM = "fixes_thread";
     if (k === "c") {
       e.preventDefault();
       toggleCommenting();
-    } else if (k === "i" && me) {
+    } else if (k === "i") {
       e.preventDefault();
       inbox = !inbox;
       accountMenu = false;
@@ -1251,13 +1287,13 @@ const THREAD_PARAM = "fixes_thread";
     } else if (k === "x") {
       e.preventDefault();
       toggleInspect();
-    } else if (k === "e" && me) {
+    } else if (k === "e") {
       e.preventDefault();
       toggleQuickEdit();
-    } else if (k === "w" && me) {
+    } else if (k === "w") {
       e.preventDefault();
       toggleSize();
-    } else if (k === "h" && me) {
+    } else if (k === "h") {
       e.preventDefault();
       togglePins();
     }
@@ -1287,14 +1323,18 @@ const THREAD_PARAM = "fixes_thread";
     render();
   }
 
+  /** Signed out: everything else works without an account; commenting opens the Google sign-in panel. */
+  function askSignIn() {
+    accountMenu = !accountMenu;
+    menuView = "actions";
+    inbox = inspecting = agentOpen = false;
+    inspected = null;
+    activeId = null;
+    return render();
+  }
+
   function toggleCommenting() {
-    if (!me) {
-      accountMenu = !accountMenu;
-      menuView = "actions";
-      inbox = inspecting = false;
-      inspected = null;
-      return render();
-    }
+    if (!me) return askSignIn();
     commenting = !commenting;
     quickEdit = false;
     cancelQuickEdit();
@@ -1533,7 +1573,7 @@ const THREAD_PARAM = "fixes_thread";
   const agentWorking = () => all.some((t) => t.agentStatus === "working" && t.status === "open");
 
   function toggleQuickEdit() {
-    if (!me) return toggleCommenting(); // signed out: opens sign-in
+    if (!me) return askSignIn();
     quickEdit = !quickEdit;
     cancelQuickEdit();
     commenting = inspecting = false;
@@ -1763,7 +1803,9 @@ const THREAD_PARAM = "fixes_thread";
     if (!v)
       fileUrls.set(
         id,
-        fetch(`${API}/api/widget/attachments/${id}?key=${encodeURIComponent(KEY!)}`, { headers: { Authorization: `Bearer ${store.get(TOKEN_KEY) ?? ""}` } })
+        fetch(`${API}/api/widget/attachments/${id}?key=${encodeURIComponent(KEY!)}`, {
+          headers: store.get(TOKEN_KEY) ? { Authorization: `Bearer ${store.get(TOKEN_KEY)}` } : {},
+        })
           .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`Request failed (${r.status})`))))
           .then((b) => {
             fileUrls.set(id, URL.createObjectURL(b));
@@ -2016,7 +2058,7 @@ const THREAD_PARAM = "fixes_thread";
   function message(t: Thread, m: Thread | Reply, isReply: boolean) {
     const own = !!me && m.authorId === me.id;
     const k = `edit:${m.id}`;
-    const actions = h(
+    const actions = me && h(
       "div",
       { className: `msg-actions ${reactFor === m.id ? "open" : ""}` },
       iconBtn("smile", "Add reaction", (e) => {
@@ -2105,7 +2147,7 @@ const THREAD_PARAM = "fixes_thread";
           t.status === "resolved" && h("span", { className: "badge resolved" }, "Resolved"),
         ),
         iconBtn("external", "Open in new tab", () => openThreadTab(t)),
-        h(
+        me && h(
           "button",
           {
             className: `icon-btn resolve ${t.status === "resolved" ? "done" : ""}`,
@@ -2116,7 +2158,7 @@ const THREAD_PARAM = "fixes_thread";
           },
           icon("checkCircle"),
         ),
-        iconBtn("unread", "Mark as unread", () => {
+        me && iconBtn("unread", "Mark as unread", () => {
           markUnread(t);
           activeId = null;
           editing = reactFor = null;
@@ -2146,7 +2188,9 @@ const THREAD_PARAM = "fixes_thread";
       h(
         "div",
         { className: "card-foot" },
-        textBox(rk, "Reply…", () => postReply(t), { attach: true }),
+        me
+          ? textBox(rk, "Reply…", () => postReply(t), { attach: true })
+          : h("button", { className: "btn sign-reply", onclick: signIn }, icon("google"), "Sign in with Google to reply"),
         errors[rk] && h("div", { className: "err" }, errors[rk]),
         errors[sk] && h("div", { className: "err" }, errors[sk]),
       ),
@@ -2358,6 +2402,7 @@ const THREAD_PARAM = "fixes_thread";
     return l ? { label: l.label, icon: "link" } : null;
   };
   /** The items on the pill, in order. */
+  const horizontal = () => prefs.layout === "horizontal";
   const pinned = () => (prefs.toolbar ?? DEFAULT_TOOLBAR).filter((id) => !!toolInfo(id));
   const pinnable = (id: string) => !!toolInfo(id);
   function togglePinned(id: string) {
@@ -2457,6 +2502,7 @@ const THREAD_PARAM = "fixes_thread";
   function savePrefs(patch: Partial<Prefs>) {
     applyPrefs({ ...prefs, ...patch });
     render();
+    if (!me) return; // signed out: applies for this visit only
     run("prefs", async () => {
       const res = await api<{ prefs: Prefs }>("/api/widget/prefs", { method: "PATCH", body: JSON.stringify({ key: KEY, prefs: patch }) });
       prefs = res.prefs;
@@ -2464,6 +2510,7 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   function openSettings() {
+    if (!me) return askSignIn();
     accountMenu = true;
     menuView = "settings";
     inbox = inspecting = false;
@@ -2654,9 +2701,28 @@ const THREAD_PARAM = "fixes_thread";
         h(
           "div",
           { className: "set-card" },
+          h(
+            "div",
+            { className: "set-row stack-row" },
+            h("div", { className: "grow" }, h("b", {}, "Layout"), h("span", {}, "Vertical docks on the right; horizontal sits at the bottom")),
+            seg<"vertical" | "horizontal">(
+              prefs.layout ?? "vertical",
+              [
+                ["vertical", "Vertical"],
+                ["horizontal", "Horizontal"],
+              ],
+              "Toolbar layout",
+              (v) => {
+                // Each layout has its own home spot, so a moved toolbar goes back to it.
+                pos = null;
+                store.set(POS_KEY, null);
+                savePrefs({ layout: v });
+              },
+            ),
+          ),
           row(
             "Position",
-            pos ? "Moved by you" : "Centred at the bottom",
+            pos ? "Moved by you" : horizontal() ? "Centred at the bottom" : "Right edge, centred",
             h("button", { className: "set-btn", disabled: !pos, onclick: () => (resetPos(), render()) }, "Reset"),
           ),
           row("Hide toolbar", "Bring it back with Ctrl + .", h("button", { className: "set-btn", onclick: () => setHidden(true) }, "Hide")),
@@ -2861,6 +2927,7 @@ const THREAD_PARAM = "fixes_thread";
 
   // ---------- share access ----------
   function openShare() {
+    if (!me) return askSignIn();
     accountMenu = true;
     menuView = "share";
     inbox = inspecting = false;
@@ -3134,7 +3201,9 @@ const THREAD_PARAM = "fixes_thread";
   function welcomePanel() {
     const joining = !!store.get(JOIN_KEY);
     const items: MenuItem[] = [
+      { id: "inbox", label: "Read comments", icon: "inbox", kbd: "I", run: () => ((accountMenu = false), (inbox = true), render()) },
       { id: "inspect", label: "Inspect CSS", icon: "inspect", kbd: "X", run: () => ((accountMenu = false), toggleInspect()) },
+      { id: "size", label: "Window size", icon: "resize", kbd: "W", run: () => ((accountMenu = false), toggleSize()) },
       themeItem(),
       hideItem(),
     ];
@@ -3155,7 +3224,7 @@ const THREAD_PARAM = "fixes_thread";
         { className: "wl-hero" },
         h("div", { className: "wl-icons", "aria-hidden": "true" }, ...feats.slice(0, 3).map(feat), h("span", { className: "wl-logo" }, icon("logo")), ...feats.slice(3).map(feat)),
         h("b", { className: "wl-title" }, "Fixes"),
-        h("span", { className: "wl-sub" }, joining ? "You've been given a link to join this site." : "Comments, inspect, and more."),
+        h("span", { className: "wl-sub" }, joining ? "You've been given a link to join this site." : "Sign in to comment. Everything else works without an account."),
         h(
           "button",
           {
@@ -3190,6 +3259,8 @@ const THREAD_PARAM = "fixes_thread";
   }
 
   function menuPanel() {
+    if (!me && menuView === "size")
+      return h("div", { "data-fx": "menu", className: `cmd dk share settings size${enter("menu")}`, role: "dialog", "aria-label": "Window size" }, ...sizeView());
     if (!me) return welcomePanel();
     const q = menuQuery.trim().toLowerCase();
     const groups = menuGroups()
@@ -3369,7 +3440,12 @@ const THREAD_PARAM = "fixes_thread";
 
   function toolbar() {
     const unread = all.filter(isUnread).length;
-    const tb = h("div", { className: "toolbar dock dk", role: "toolbar", "aria-label": "Fixes" });
+    const tb = h("div", {
+      className: `toolbar dock dk${horizontal() ? " hz" : ""}`,
+      role: "toolbar",
+      "aria-label": "Fixes",
+      "aria-orientation": horizontal() ? "horizontal" : "vertical",
+    });
     tb.addEventListener("pointerdown", onDragStart);
     tb.addEventListener(
       "click",
@@ -3411,9 +3487,9 @@ const THREAD_PARAM = "fixes_thread";
       if (accountMenu) autofocusKey = "menu";
       render();
     });
-    // Signed out: just the one Toolbar button; it opens the sign-in panel.
-    if (!me) tb.append(toolbarBtn);
-    else {
+    // Signed out, the same toolbar works: reading comments, inspecting, window size and the rest need no account.
+    // Only commenting (and the account features: quick edit, commit, share, settings) open the Google sign-in panel.
+    {
       // The items people pinned, in their order (Settings → Toolbar items, or the pin on any menu row).
       const item = (id: string): Child => {
         const inMenu = (view: typeof menuView) => accountMenu && menuView === view;
@@ -3478,7 +3554,7 @@ const THREAD_PARAM = "fixes_thread";
       );
     // The open panel (menu, inbox or inspector) grows out of the pill itself: same surface, the pill's
     // buttons stay where they are on its edge. Dragging its header moves the pill and panel together.
-    const panelKey = accountMenu ? "menu" : me && inbox ? "inbox" : inspecting ? "inspector" : me && agentOpen ? "agent" : null;
+    const panelKey = accountMenu ? "menu" : inbox ? "inbox" : inspecting ? "inspector" : me && agentOpen ? "agent" : null;
     if (panelKey) {
       tb.append(panelKey === "menu" ? menuPanel() : panelKey === "inbox" ? inboxPanel() : panelKey === "agent" ? agentPanel() : inspectorPanel());
       tb.classList.add("expanded");
@@ -3521,6 +3597,7 @@ const THREAD_PARAM = "fixes_thread";
     if (!agentTimer) agentTimer = window.setInterval(loadAgent, 5000);
   }
   function toggleAgent() {
+    if (!me) return askSignIn();
     agentOpen = !agentOpen;
     if (agentOpen) {
       accountMenu = inbox = inspecting = false;
@@ -3870,7 +3947,13 @@ const THREAD_PARAM = "fixes_thread";
     const tb = el.closest(".toolbar");
     let x: number;
     let y: number;
-    if (tb && el.closest(".tb, .grip")) {
+    if (tb && el.closest(".tb, .grip") && tb.classList.contains("hz")) {
+      // Horizontal pill: above it, or below when it sits near the top.
+      const below = tb.classList.contains("top");
+      x = r.left + r.width / 2 - t.width / 2;
+      y = below ? r.bottom + gap : r.top - gap - t.height;
+      tip.classList.add(below ? "below" : "above");
+    } else if (tb && el.closest(".tb, .grip")) {
       const leftSide = tb.classList.contains("left");
       x = leftSide ? r.right + gap : r.left - gap - t.width;
       y = r.top + r.height / 2 - t.height / 2;
@@ -3939,6 +4022,11 @@ const THREAD_PARAM = "fixes_thread";
     const listScroll = root.querySelector(".list")?.scrollTop ?? 0;
     const bodyScroll = root.querySelector(".card-body")?.scrollTop ?? null;
     const insScroll = root.querySelector(".inspector:not(.leave) .ins-body")?.scrollTop ?? 0;
+    // The menu's views (Settings is long) and the AI requests list: live refreshes re-render them every few
+    // seconds, which used to jump them back to the top. A different menu view still opens at the top.
+    const menuScroll = root.querySelector(".cmd:not(.leave) .cmd-body")?.scrollTop ?? 0;
+    const menuViewWas = scrolledMenuView;
+    const agScroll = root.querySelector(".ag-list")?.scrollTop ?? 0;
 
     const before = collectOpenPanels();
     const stillLeaving = Array.from(root.querySelectorAll<HTMLElement>(".leave"));
@@ -3960,7 +4048,7 @@ const THREAD_PARAM = "fixes_thread";
       return;
     }
 
-    if (me && showPins) {
+    if (showPins) {
       const visible = pageThreads().filter((t) => showResolvedPins || t.status === "open" || t.id === activeId);
       for (const t of visible) {
         const el = h(
@@ -4061,6 +4149,11 @@ const THREAD_PARAM = "fixes_thread";
     // Picking another element keeps the details where they were scrolled to.
     const insBody = root.querySelector(".inspector:not(.leave) .ins-body");
     if (insBody) insBody.scrollTop = insScroll;
+    const menuBody = root.querySelector(".cmd:not(.leave) .cmd-body");
+    if (menuBody && menuViewWas === menuView) menuBody.scrollTop = menuScroll;
+    scrolledMenuView = menuBody ? menuView : null;
+    const agList = root.querySelector(".ag-list");
+    if (agList) agList.scrollTop = agScroll;
 
     const key = autofocusKey ?? focusKey;
     autofocusKey = null;

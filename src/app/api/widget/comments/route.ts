@@ -20,13 +20,12 @@ export function GET(req: Request) {
     const pageUrl = normalisePageUrl(fullUrl);
     // The widget calls this on every page load, so it doubles as an install heartbeat.
     await markWidgetSeen(project.id, fullUrl);
-    // Comments are only visible to signed-in, invited project members.
+    // Anyone on the site can read comments; signing in (Google) is only needed to comment, reply or react.
     const user = await widgetUser(req, project);
-    if (!user) return json(req, { comments: [], user: null });
     const all = searchParams.get("scope") === "all";
     return json(req, {
-      comments: await widgetThreads(project.id, user.id, all ? undefined : pageUrl),
-      user: { ...user, prefs: normalizePrefs(user.prefs) },
+      comments: await widgetThreads(project.id, user?.id ?? null, all ? undefined : pageUrl),
+      user: user ? { ...user, prefs: normalizePrefs(user.prefs) } : null,
       project: { id: project.id, name: project.name, prefix: project.prefix },
       // An AI assistant watching this project's feedback over MCP (the widget shows it as live).
       agent: project.agentSeenAt ? { name: project.agentName ?? "AI assistant", seenAt: project.agentSeenAt } : null,

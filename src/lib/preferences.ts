@@ -21,7 +21,12 @@ export type Prefs = {
   toolbar?: string[];
   /** Custom links that can be pinned to the toolbar or opened from its menu. */
   links?: ToolbarLink[];
+  /** How the widget's toolbar stacks its buttons. Unset = vertical (right edge, centred); horizontal sits bottom centre. */
+  layout?: LayoutPref;
 };
+
+export type LayoutPref = "vertical" | "horizontal";
+const LAYOUTS: LayoutPref[] = ["vertical", "horizontal"];
 
 export const DEFAULT_PREFS: Prefs = { shortcuts: true, showPins: true, showResolved: false, inboxFilter: "open" };
 
@@ -65,6 +70,7 @@ export function normalizePrefs(raw: unknown): Prefs {
     showResolved: bool("showResolved"),
     inboxFilter: FILTERS.includes(r.inboxFilter as InboxFilterPref) ? (r.inboxFilter as InboxFilterPref) : DEFAULT_PREFS.inboxFilter,
     ...toolbarPrefs(r),
+    ...(LAYOUTS.includes(r.layout as LayoutPref) ? { layout: r.layout as LayoutPref } : {}),
   };
 }
 

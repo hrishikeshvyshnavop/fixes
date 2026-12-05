@@ -50,7 +50,7 @@ function QuickChangeView({ change }: { change: QuickChange }) {
       <div className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{change.kind === "text" ? "Text change" : "Remove this element"}</div>
       {change.kind === "text" ? (
         <>
-          <div className="bg-red-500/10 px-3 py-1.5 break-words whitespace-pre-wrap line-through decoration-red-500/60">{change.before || "(empty)"}</div>
+          <div className="bg-red-500/[0.07] px-3 py-1.5 break-words whitespace-pre-wrap text-muted-foreground line-through decoration-muted-foreground/70">{change.before || "(empty)"}</div>
           <div className="bg-emerald-500/10 px-3 py-1.5 break-words whitespace-pre-wrap">{change.after || "(empty)"}</div>
         </>
       ) : (

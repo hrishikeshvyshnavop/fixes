@@ -14,7 +14,7 @@ export type WidgetThread = Omit<CommentWithReplies, "replies"> & {
 };
 
 /** Threads for the widget: comments + replies + reaction summaries from the viewer's point of view. */
-export async function widgetThreads(projectId: string, viewerId: string, pageUrl?: string): Promise<WidgetThread[]> {
+export async function widgetThreads(projectId: string, viewerId: string | null, pageUrl?: string): Promise<WidgetThread[]> {
   const list = await listComments({ projectId, pageUrl });
   if (!list.length) return [];
   const db = await getDb();
